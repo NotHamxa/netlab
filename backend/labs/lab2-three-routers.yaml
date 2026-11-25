@@ -1,0 +1,40 @@
+id: lab2-three-routers
+title: "Lab 2: A chain of three routers"
+summary: Connect routers with point-to-point cables and write static routes so traffic crosses the whole chain.
+difficulty: medium
+description: |
+  Two branch LANs are three routers apart: **h1 - r1 - r2 - r3 - h3**.
+
+  **Tasks**
+  1. Connect h1 to **lan1** and h3 to **lan3**, and connect r1 to lan1 and r3 to lan3.
+  2. Cable **r1 to r2** and **r2 to r3** directly (drag from router to router).
+  3. Address the point-to-point cables with `/30` subnets (for example `10.0.12.0/30` and `10.0.23.0/30`).
+  4. lan1 is `10.1.1.0/24` and lan3 is `10.1.3.0/24`; the routers are `.1` on their LAN.
+  5. Write **static routes** on the routers so every router can reach both LANs.
+     Hosts use a default route to their gateway.
+
+  Remember: routes are needed for the reply too.
+requirements:
+  nodes: { h1: host, h3: host, r1: router, r2: router, r3: router }
+  maxNodes: 6
+starterTopology: |
+  name: lab2
+  networks:
+    lan1: { kind: switch, subnet: 10.1.1.0/24, position: { x: 220, y: 270 } }
+    lan3: { kind: switch, subnet: 10.1.3.0/24, position: { x: 1220, y: 270 } }
+  nodes:
+    h1: { kind: host, position: { x: 0, y: 260 } }
+    r1: { kind: router, position: { x: 460, y: 260 } }
+    r2: { kind: router, position: { x: 720, y: 60 } }
+    r3: { kind: router, position: { x: 980, y: 260 } }
+    h3: { kind: host, position: { x: 1440, y: 260 } }
+checks:
+  - { id: r1-route, type: route, title: "r1 has a route to lan3 (10.1.3.0/24)", node: r1, destination: 10.1.3.0/24, points: 5,
+      hint: "r1 is not connected to lan3, so it needs a static route pointing at r2." }
+  - { id: r3-route, type: route, title: "r3 has a route to lan1 (10.1.1.0/24)", node: r3, destination: 10.1.1.0/24, points: 5 }
+  - { id: r2-routes-1, type: route, title: "r2 has a route to lan1", node: r2, destination: 10.1.1.0/24, points: 5 }
+  - { id: r2-routes-3, type: route, title: "r2 has a route to lan3", node: r2, destination: 10.1.3.0/24, points: 5 }
+  - { id: ping-h1-h3, type: ping, title: "h1 can ping h3", from: h1, to: h3, points: 15,
+      hint: "Follow the packet hop by hop with Send packet. Every router on the way needs a route, both directions." }
+  - { id: ping-h3-h1, type: ping, title: "h3 can ping h1", from: h3, to: h1, points: 5 }
+  - { id: path-h1-h3, type: path, title: "Traffic goes h1 -> r1 -> r2 -> r3 -> h3", from: h1, to: h3, through: [r1, r2, r3], points: 10 }

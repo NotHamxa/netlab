@@ -1,0 +1,55 @@
+id: lab3-firewall
+title: "Lab 3: Protect the server"
+summary: The network already works. Add firewall rules on the router so only admins can SSH into the server.
+difficulty: medium
+description: |
+  The network is fully wired and routed. Server **srv** runs a web server (tcp/80) and SSH (tcp/22).
+
+  **Policy**
+  - Everyone may use the web server.
+  - Only the **admin LAN** (`10.0.2.0/24`) may SSH into the server.
+  - The office LAN (`10.0.1.0/24`) must still be able to **ping** the server.
+
+  **Task:** add firewall rules on router **fw** (select it, open the *Firewall* tab).
+  Rules are checked top to bottom, the first match wins, and anything unmatched is accepted.
+requirements:
+  nodes: { h1: host, admin: host, srv: host, fw: router }
+starterTopology: |
+  name: lab3
+  networks:
+    office: { kind: switch, subnet: 10.0.1.0/24, position: { x: 230, y: 70 } }
+    admins: { kind: switch, subnet: 10.0.2.0/24, position: { x: 230, y: 410 } }
+    servers: { kind: switch, subnet: 10.0.3.0/24, position: { x: 760, y: 240 } }
+  nodes:
+    h1:
+      kind: host
+      position: { x: 0, y: 60 }
+      interfaces: [{ network: office, ip: 10.0.1.10/24 }]
+      routes: [{ to: default, via: 10.0.1.1 }]
+    admin:
+      kind: host
+      position: { x: 0, y: 400 }
+      interfaces: [{ network: admins, ip: 10.0.2.10/24 }]
+      routes: [{ to: default, via: 10.0.2.1 }]
+    fw:
+      kind: router
+      position: { x: 500, y: 230 }
+      interfaces:
+        - { network: office, ip: 10.0.1.1/24 }
+        - { network: admins, ip: 10.0.2.1/24 }
+        - { network: servers, ip: 10.0.3.1/24 }
+    srv:
+      kind: host
+      position: { x: 1020, y: 230 }
+      interfaces: [{ network: servers, ip: 10.0.3.10/24 }]
+      routes: [{ to: default, via: 10.0.3.1 }]
+      services: [{ proto: tcp, port: 80 }, { proto: tcp, port: 22 }]
+checks:
+  - { id: web-office, type: tcp, title: "Office can open the web server", from: h1, to: srv, port: 80, points: 10 }
+  - { id: web-admin, type: tcp, title: "Admins can open the web server", from: admin, to: srv, port: 80, points: 5 }
+  - { id: ssh-admin, type: tcp, title: "Admins can SSH into the server", from: admin, to: srv, port: 22, points: 10,
+      hint: "Your rule is too broad: it also blocks the admin LAN." }
+  - { id: ssh-office-blocked, type: tcp, title: "Office can NOT SSH into the server", from: h1, to: srv, port: 22, expect: fail, points: 15,
+      hint: "Add a FORWARD rule on fw that drops tcp/22 from 10.0.1.0/24 to the server." }
+  - { id: ping-office, type: ping, title: "Office can still ping the server", from: h1, to: srv, points: 10,
+      hint: "Dropping all traffic also drops ICMP. Match only tcp port 22." }

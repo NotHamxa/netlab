@@ -1,0 +1,78 @@
+name: lab3-solution
+networks:
+  office:
+    kind: switch
+    subnet: 10.0.1.0/24
+    position:
+      x: 160
+      y: 80
+  admins:
+    kind: switch
+    subnet: 10.0.2.0/24
+    position:
+      x: 160
+      y: 380
+  servers:
+    kind: switch
+    subnet: 10.0.3.0/24
+    position:
+      x: 620
+      y: 230
+nodes:
+  h1:
+    kind: host
+    position:
+      x: 0
+      y: 80
+    interfaces:
+    - network: office
+      ip: 10.0.1.10/24
+    routes:
+    - to: default
+      via: 10.0.1.1
+  admin:
+    kind: host
+    position:
+      x: 0
+      y: 380
+    interfaces:
+    - network: admins
+      ip: 10.0.2.10/24
+    routes:
+    - to: default
+      via: 10.0.2.1
+  fw:
+    kind: router
+    position:
+      x: 400
+      y: 230
+    interfaces:
+    - network: office
+      ip: 10.0.1.1/24
+    - network: admins
+      ip: 10.0.2.1/24
+    - network: servers
+      ip: 10.0.3.1/24
+    firewall:
+    - chain: FORWARD
+      action: DROP
+      proto: tcp
+      src: 10.0.1.0/24
+      dst: 10.0.3.10/32
+      dport: 22
+  srv:
+    kind: host
+    position:
+      x: 820
+      y: 230
+    interfaces:
+    - network: servers
+      ip: 10.0.3.10/24
+    routes:
+    - to: default
+      via: 10.0.3.1
+    services:
+    - proto: tcp
+      port: 80
+    - proto: tcp
+      port: 22
