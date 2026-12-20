@@ -6,17 +6,22 @@ import type { CheckDef, CheckResult } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 function describe(check: CheckDef): string {
+  const must = check.expect === 'fail' ? ' (must fail)' : ''
   switch (check.type) {
     case 'ping':
-      return `ping ${check.from} -> ${check.to}${check.expect === 'fail' ? ' (must fail)' : ''}`
+      return `ping ${check.from} -> ${check.to}${must}`
     case 'tcp':
-      return `tcp ${check.from} -> ${check.to}:${check.port}${check.expect === 'fail' ? ' (must fail)' : ''}`
+      return `tcp ${check.from} -> ${check.to}:${check.port}${must}`
     case 'route':
-      return `route on ${check.node} to ${check.destination}${check.via ? ` via ${check.via}` : ''}`
+      return `route on ${check.device} to ${check.destination}${check.via ? ` via ${check.via}` : ''}`
     case 'interface':
-      return `${check.node} address on ${check.network}`
+      return `${check.device} ${check.port}${check.ip ? ` = ${check.ip}` : check.subnet ? ` in ${check.subnet}` : ''}`
     case 'path':
       return `path ${check.from} -> ${check.to} via ${check.through?.join(', ')}`
+    case 'vlan':
+      return `${check.device} ${check.port}${check.mode ? ` ${check.mode}` : ''}${check.vlan ? ` VLAN ${check.vlan}` : ''}`
+    case 'acl':
+      return `${check.kind ?? ''} ACL ${check.direction} on ${check.device} ${check.port}`.trim()
   }
 }
 

@@ -1,66 +1,85 @@
 # NETLAB: Automated Networking Lab Grader
 
-Students build a network on a Packet Tracer style canvas (PCs, routers, switches, cables, IPs, routes,
-firewall rules, services). NETLAB validates it, deploys it as real Docker containers, runs connectivity and
-configuration checks, and returns a score with feedback explaining every failure.
+A Packet Tracer style networking lab in the browser. Students drag routers, switches, PCs and servers onto a
+canvas, cable them port to port, configure them (IOS-style CLI, PC Desktop, or Config tabs), test with
+ping/tracert and Simulation mode, then submit. NETLAB grades the network in a packet simulator or on real Linux
+containers and explains every failure.
 
-See [docs/PLAN.md](docs/PLAN.md) for features, page layouts and the roadmap.
+Plans: [docs/PLAN.md](docs/PLAN.md) (v1) and [docs/PLAN-v2-packet-tracer.md](docs/PLAN-v2-packet-tracer.md) (v2).
+
+## What it does
+- **Devices**: Router (Cisco 2911, Gi0/0-0/2), Switch (Cisco 2960, Fa0/1-24 + Gi0/1-2), PC, Server.
+- **Cabling**: Cable tool asks which port on each end; link lights turn green when both ends are up
+  (router interfaces start `shutdown`, like real IOS).
+- **Router / switch CLI**: user/privileged/config/interface/sub-interface/VLAN/ACL modes, abbreviations
+  (`conf t`, `sh ip int br`, `no shut`), `?` help, `% Invalid input detected at '^' marker.`, `do`, link up/down
+  messages, `show running-config`, `show ip route`, `show ip interface brief`, `show access-lists` (with match
+  counters), `show arp`, `show vlan brief`, `show mac address-table`, `show interfaces trunk`, `ping`, `traceroute`.
+- **ACLs**: standard, extended and named; wildcard masks, `host`/`any`, `eq/neq/gt/lt/range`, `established`,
+  implicit deny, `ip access-group ... in|out`.
+- **Switching**: MAC learning per VLAN, flooding, access/trunk ports, allowed/native VLANs, 802.1Q tags,
+  router-on-a-stick sub-interfaces (`encapsulation dot1Q`).
+- **PC Desktop**: IP Configuration (fills the classful mask like Packet Tracer) and Command Prompt
+  (`ipconfig [/all]`, `ping [-n]`, `tracert`, `arp -a/-d`).
+- **Config tabs**: GUI forms for routers/switches/hosts; every change runs the equivalent IOS commands and lists them.
+- **Realtime / Simulation mode**: send simple PDUs (ping/TCP); Simulation mode steps through every frame with
+  animated envelopes and an inspector (Ethernet, ARP, IPv4, ICMP/TCP, and the decision each device made).
+- **Grading**: interface, route, VLAN, ACL, ping, TCP and path checks with hints and automatic diagnosis
+  ("R2: no route to 192.168.3.0", "denied by ACL 110 ... implicit deny"). Graded by the simulator or on Docker
+  (each switch VLAN becomes a Docker network; routers get real interfaces, routes and iptables ACLs).
 
 ## Requirements
-- Python 3.12+ (tested on 3.14)
-- Node 20+ (tested on 24)
-- Docker Desktop (optional: without it, grading falls back to the built-in simulator)
+- Python 3.12+ (tested on 3.14), Node 20+ (tested on 24)
+- Docker Desktop (optional: without it, grading uses the built-in simulator)
 
 ## Run it
-
 Backend (FastAPI, port 8000):
 ```bash
 cd backend
 python -m venv .venv
 .venv/Scripts/activate        # Windows (Git Bash: source .venv/Scripts/activate)
 pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --port 8000
 ```
-On Windows with Python 3.14, uvicorn's `--reload` can hang after detecting a change (the old worker never exits).
-If edits to `backend/app` stop taking effect, stop the server and start it again (or run without `--reload`).
-Lab YAML files in `backend/labs/` are re-read automatically, no restart needed.
+On Windows with Python 3.14, uvicorn's `--reload` can hang after detecting a change; restart the server after
+editing `backend/app`. Lab YAML files in `backend/labs/` are re-read automatically.
 
 Frontend (React + Vite + shadcn/ui, port 5173):
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run dev                   # add -- --host 0.0.0.0 to open it to your local network
 ```
-
-Open http://localhost:5173. The first Docker grading run builds the `netlab-node` image (about 1-2 minutes); later runs take about 10 seconds.
+Open http://localhost:5173. The first Docker grading run builds the `netlab-node` image (1-2 minutes).
 
 ## Tests
 ```bash
 cd backend
 .venv/Scripts/python -m pytest
 ```
+Reference solutions in `backend/labs/solutions/` are typed into the CLI by the tests, then graded.
 
 ## Layout
 ```
-backend/
-  app/main.py              API routes
-  app/topology.py          topology schema (what students build)
-  app/assignment.py        lab + check schema
-  app/grader/validator.py  static checks (duplicate IPs, wrong subnet, bad next hop...)
-  app/grader/simulator.py  packet-walk simulator: Send packet tool, diagnosis, no-Docker grading
-  app/grader/docker_runner.py  deploys a topology as containers
-  app/grader/checks.py     ping / tcp / route / interface / path checks
-  app/grader/engine.py     grading pipeline + scoring
-  labs/*.yaml              labs (add a file to add a lab)
-  labs/solutions/          reference solutions (used by tests)
-node-image/Dockerfile      Alpine node with iproute2, iptables, ping, traceroute, netcat
+backend/app/
+  main.py                 API: labs, validate, console (CLI / Command Prompt), pdu (simulation), submissions
+  assignment.py           lab + check schema
+  net/model.py            devices, ports, configs, links
+  net/engine.py           packet engine: L1 links, ARP, switching/VLANs, routing, ICMP, TCP, ACLs, event log
+  net/ios.py              IOS-style CLI       net/show.py   show commands + running-config
+  net/pc.py               PC Command Prompt   net/acl.py    ACL parse/format/match
+  net/session.py          per-browser live network state (ARP/MAC tables, ACL counters)
+  grader/                 validator, checks, engine (pipeline), docker_runner (real containers)
+backend/labs/             lab YAML files + CLI-script reference solutions
+node-image/Dockerfile     Alpine node used for Docker grading
 frontend/src/
-  pages/                   Labs, Workspace, Submission, Instructor
-  components/topology/     canvas (React Flow), device config panel
-  components/workspace/    packet tool, checks list, submit dialog
+  components/topology/    canvas (React Flow), Cisco-style icons, cables with link lights and packet animation
+  components/device/      device windows: CLI terminal, router/switch/PC config, PC desktop
+  components/workspace/   Realtime/Simulation panel, checks list, submit dialog
+  pages/                  Labs, Workspace, Submission, Instructor
 ```
 
 ## Adding a lab
-Create `backend/labs/<id>.yaml` with `id`, `title`, `description` (markdown), `requirements`,
-`starterTopology` and `checks`, then restart the backend. Put a reference solution in
-`backend/labs/solutions/<id>.yaml` so the tests prove the lab is solvable.
+Create `backend/labs/<id>.yaml` (`id`, `title`, `description` markdown, `requirements.devices`,
+`starterTopology`, `checks`) and a reference solution `backend/labs/solutions/<id>.yaml` (`links`, `hosts`,
+`cli` scripts per device). The tests prove the lab is solvable.

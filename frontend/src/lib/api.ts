@@ -1,21 +1,19 @@
 import type {
+  ConsoleResponse,
+  ConsoleState,
   Health,
   Issue,
   Lab,
   LabSummary,
+  PduResult,
   Report,
   Submission,
   SubmissionSummary,
   Topology,
-  TraceResult,
 } from './types'
-import { toPayload } from './topology'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
-  })
+  const res = await fetch(`/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
   if (!res.ok) {
     let detail = res.statusText
     try {
@@ -35,19 +33,14 @@ export const api = {
   health: () => request<Health>('/health'),
   labs: () => request<LabSummary[]>('/labs'),
   lab: (id: string) => request<Lab>(`/labs/${id}`),
-  validate: (topology: Topology, labId?: string) =>
-    post<{ ok: boolean; issues: Issue[] }>('/validate', { labId, topology: toPayload(topology) }),
-  trace: (topology: Topology, from: string, to: string, proto: 'icmp' | 'tcp', port?: number) =>
-    post<TraceResult>('/trace', { topology: toPayload(topology), from, to, proto, port }),
-  simulate: (labId: string, topology: Topology) =>
-    post<Report>(`/labs/${labId}/simulate`, { topology: toPayload(topology) }),
-  submit: (body: {
-    labId: string
-    topology: Topology
-    studentName: string
-    rollNumber: string
-    mode: 'simulate' | 'docker'
-  }) => post<Submission>('/submissions', { ...body, topology: toPayload(body.topology) }),
+  validate: (topology: Topology, labId?: string) => post<{ ok: boolean; issues: Issue[] }>('/validate', { labId, topology }),
+  console: (body: { sessionId: string; topology: Topology; device: string; line: string; state: ConsoleState }) =>
+    post<ConsoleResponse>('/console', body),
+  pdu: (body: { sessionId: string; topology: Topology; from: string; to: string; proto: 'icmp' | 'tcp'; port?: number }) =>
+    post<PduResult>('/pdu', body),
+  simulate: (labId: string, topology: Topology) => post<Report>(`/labs/${labId}/simulate`, { topology }),
+  submit: (body: { labId: string; topology: Topology; studentName: string; rollNumber: string; mode: 'simulate' | 'docker' }) =>
+    post<Submission>('/submissions', body),
   submission: (id: number | string) => request<Submission>(`/submissions/${id}`),
   submissions: (params: { labId?: string; student?: string } = {}) => {
     const q = new URLSearchParams()

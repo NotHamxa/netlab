@@ -1,39 +1,72 @@
-"""Evaluate one assignment check against a runner (Docker or simulator)."""
+"""Evaluate assignment checks. Probes (ping/tcp/path) go through a prober (simulator or Docker);
+configuration checks read the device config; diagnosis always comes from the simulator."""
 
 from __future__ import annotations
 
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 
-from app.assignment import Check, InterfaceCheck, PathCheck, PingCheck, RouteCheck, TcpCheck
-from app.grader.simulator import Simulator
-from app.topology import Topology
+from app.assignment import AclCheck, Check, InterfaceCheck, PathCheck, PingCheck, RouteCheck, TcpCheck, VlanCheck
+from app.net.addr import mask_to_prefix, normalize_iface, parse_ip, short_iface
+from app.net.engine import Network, resolve_target
 
 
-def _normalize_destination(value: str) -> str:
-    return "default" if value in ("default", "0.0.0.0/0") else str(IPv4Network(value, strict=False))
+class SimProber:
+    """Probes on the packet engine."""
+
+    name = "simulate"
+
+    def __init__(self, net: Network):
+        self.net = net
+
+    def ping(self, device: str, dst: IPv4Address) -> tuple[bool, str, list[str], str]:
+        results = self.net.ping(device, dst, 4)
+        ok = any(r.status == "reply" for r in results)
+        last = results[-1]
+        out = "\n".join(f"{r.status}" + (f" from {r.from_ip}" if r.from_ip else "") for r in results)
+        reason = next((r.reason for r in reversed(results) if r.reason), "")
+        return ok, out, forward_path(self.net, last.flow, device, dst), reason
+
+    def tcp(self, device: str, dst: IPv4Address, port: int) -> tuple[bool, str, list[str], str]:
+        r = self.net.tcp_connect(device, dst, port)
+        return r.status == "open", f"tcp/{port}: {r.status}", forward_path(self.net, r.flow, device, dst), r.reason
+
+    def path(self, device: str, dst: IPv4Address) -> tuple[bool, list[str], str]:
+        hops = self.net.traceroute(device, dst, max_hops=15)
+        names = [device]
+        reached = False
+        lines = []
+        for n, row in enumerate(hops, start=1):
+            frm = next((r.from_ip for r in row if r.from_ip), None)
+            lines.append(f"{n}  {frm or '*'}")
+            if frm:
+                owner = self.net.ip_owner(IPv4Address(frm)) or frm
+                names.append(owner)
+            if any(r.status == "reply" for r in row):
+                reached = True
+        return reached, names, "\n".join(lines)
 
 
-def _require_node(topo: Topology, name: str) -> None:
-    if name not in topo.nodes:
-        raise ValueError(f"your topology has no node named '{name}'")
+def forward_path(net: Network, flow: int, source: str, dst: IPv4Address) -> list[str]:
+    """Devices the request crossed (switches included), from the event log of one probe."""
+    path = [source]
+    for e in net.flow_events(flow):
+        l3 = e.layers.get("l3")
+        if not l3 or l3.get("dst") != str(dst) or not e.to_device or e.from_device == e.to_device:
+            continue
+        if e.from_device == path[-1]:
+            path.append(e.to_device)
+    return path
 
 
-def run_check(check: Check, topo: Topology, runner, sim: Simulator) -> dict:
-    result = {
-        "id": check.id,
-        "title": check.title,
-        "type": check.type,
-        "points": check.points,
-        "earned": 0,
-        "passed": False,
-        "message": "",
-        "hint": check.hint,
-        "diagnosis": None,
-        "output": "",
-        "path": [],
-    }
+def _norm_port(port: str) -> str:
+    return normalize_iface(port) or port
+
+
+def run_check(check: Check, net: Network, prober) -> dict:
+    result = {"id": check.id, "title": check.title, "type": check.type, "points": check.points, "earned": 0,
+              "passed": False, "message": "", "hint": check.hint, "diagnosis": None, "output": "", "path": []}
     try:
-        passed = _evaluate(check, topo, runner, sim, result)
+        passed = _evaluate(check, net, prober, result)
     except ValueError as exc:
         passed = False
         result["message"] = str(exc)
@@ -44,72 +77,147 @@ def run_check(check: Check, topo: Topology, runner, sim: Simulator) -> dict:
     return result
 
 
-def _evaluate(check: Check, topo: Topology, runner, sim: Simulator, result: dict) -> bool:
+def _device(net: Network, name: str, kind: str | None = None):
+    dev = net.devices.get(name)
+    if dev is None:
+        raise ValueError(f"your network has no device named '{name}'")
+    if kind and dev.type != kind and not (kind == "host" and dev.type in ("pc", "server")):
+        raise ValueError(f"'{name}' is a {dev.type}, this check needs a {kind}")
+    return dev
+
+
+def _target(net: Network, target: str) -> IPv4Address:
+    ip = resolve_target(net, target)
+    if ip is None:
+        raise ValueError(f"'{target}' has no IP address yet")
+    return ip
+
+
+def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
     if isinstance(check, (PingCheck, TcpCheck)):
-        _require_node(topo, check.source)
-        dst = topo.resolve_target(check.to)
-        if isinstance(check, PingCheck):
-            probe, proto, port, verb = runner.ping(check.source, dst), "icmp", None, "ping"
-        else:
-            probe, proto, port, verb = runner.tcp(check.source, dst, check.port), "tcp", check.port, f"connect to tcp/{check.port} on"
+        _device(net, check.source)
+        dst = _target(net, check.to)
         want = check.expect == "success"
-        result["output"] = probe.output
-        result["path"] = probe.hops
-        result["message"] = f"{check.source} {'can' if probe.ok else 'cannot'} {verb} {check.to} ({dst})"
-        if probe.ok != want:
-            result["message"] += f", expected it {'to work' if want else 'to be blocked'}"
-            result["diagnosis"] = sim.explain(check.source, dst, proto, port)
-        return probe.ok == want
+        if isinstance(check, PingCheck):
+            ok, out, path, reason = prober.ping(check.source, dst)
+            verb = "ping"
+        else:
+            ok, out, path, reason = prober.tcp(check.source, dst, check.port)
+            verb = f"open tcp/{check.port} on"
+        result.update(output=out, path=path)
+        result["message"] = f"{check.source} {'can' if ok else 'cannot'} {verb} {check.to} ({dst})"
+        if ok != want:
+            result["message"] += ", expected it " + ("to work" if want else "to be blocked")
+            result["diagnosis"] = reason or ("the traffic was allowed" if ok else None)
+        return ok == want
 
     if isinstance(check, RouteCheck):
-        _require_node(topo, check.node)
-        want_dst = _normalize_destination(check.destination)
-        want_via = topo.resolve_target(check.via) if check.via else None
-        routes = runner.routes(check.node)
-        result["output"] = "\n".join(f"{d} via {v}" if v else f"{d} connected" for d, v in routes)
-        for dst, via in routes:
-            if _normalize_destination(dst) != want_dst:
-                continue
-            if want_via is None or (via and IPv4Address(via) == want_via):
-                result["message"] = f"{check.node} has a route to {want_dst}" + (f" via {want_via}" if want_via else "")
-                return True
-            result["message"] = f"{check.node} routes {want_dst} via {via}, expected via {want_via}"
+        dev = _device(net, check.device, "router")
+        want = IPv4Network("0.0.0.0/0") if check.destination == "default" else IPv4Network(check.destination, strict=False)
+        via = _target(net, check.via) if check.via else None
+        # like a real lookup: any usable route that covers the destination counts (longest prefix wins),
+        # so a default route is a valid answer unless the lab asks for a specific next hop
+        covering = [r for r in net.routing_table(check.device) if r["code"] != "L" and want.subnet_of(r["net"])]
+        rows = sorted(covering, key=lambda r: r["net"].prefixlen, reverse=True)[:1]
+        configured = [r for r in dev.router.routes if parse_ip(r.network) == want.network_address
+                      and mask_to_prefix(r.mask) == want.prefixlen]
+        result["output"] = "\n".join(f"{r['code']} {r['net']}" + (f" via {r['via']}" if r["via"] else f" {r['iface']}") for r in net.routing_table(check.device))
+        if not rows:
+            if configured:
+                result["message"] = f"{check.device} has 'ip route {want.network_address} ...' but the route is not active"
+                result["diagnosis"] = "the next hop is not reachable on an up interface (check the cable, IP and 'no shutdown')"
+            else:
+                result["message"] = f"{check.device} has no route to {want}"
             return False
-        result["message"] = f"{check.node} has no route to {want_dst}"
-        return False
+        if via is not None and not any(r["via"] == via for r in rows):
+            result["message"] = f"{check.device} routes {want} via {rows[0]['via'] or 'a connected interface'}, expected via {via}"
+            return False
+        shown = rows[0]["net"]
+        result["message"] = f"{check.device} reaches {want} using {'the default route' if shown.prefixlen == 0 else shown}" + (
+            f" via {rows[0]['via']}" if rows[0]["via"] else " (directly connected)")
+        return True
 
     if isinstance(check, InterfaceCheck):
-        _require_node(topo, check.node)
-        addrs = [IPv4Interface(a) for a in runner.addresses(check.node).get(check.network, [])]
-        result["output"] = ", ".join(map(str, addrs)) or "(no address)"
-        if not addrs:
-            result["message"] = f"{check.node} has no IP address on '{check.network}'"
-            return False
-        if check.ip:
-            ok = IPv4Interface(check.ip) in addrs
-            result["message"] = f"{check.node} on '{check.network}' has {result['output']}" + ("" if ok else f", expected {check.ip}")
-            return ok
-        if check.subnet:
-            subnet = IPv4Network(check.subnet)
+        dev = _device(net, check.device)
+        port = _norm_port(check.port)
+        if dev.type == "router":
+            cfg = dev.router.interfaces.get(port)
+            if cfg is None:
+                raise ValueError(f"{check.device} has no interface {short_iface(port)}")
+            ip_s, mask_s = cfg.ip, cfg.mask
+            phys = port.split(".")[0]
+            up = net.link_up(check.device, phys) and not cfg.shutdown
+        elif dev.type in ("pc", "server"):
+            ip_s, mask_s = dev.host.ip.address, dev.host.ip.mask
+            up = net.link_up(check.device, dev.ports[0])
         else:
-            net = topo.networks.get(check.network)
-            subnet = net.subnet if net else None
-        ok = subnet is None or any(a.network == subnet for a in addrs)
-        result["message"] = f"{check.node} on '{check.network}' has {result['output']}" + ("" if ok else f", expected an address in {subnet}")
-        return ok
+            raise ValueError("switch ports have no IP address")
+        prefix = mask_to_prefix(mask_s) if mask_s else None
+        have = IPv4Interface(f"{ip_s}/{prefix}") if parse_ip(ip_s) and prefix is not None else None
+        result["output"] = f"{short_iface(port)}: {have or 'no IP'}, {'up' if up else 'down'}"
+        if have is None:
+            result["message"] = f"{check.device} {short_iface(port)} has no valid IP address"
+            return False
+        if check.ip and have != IPv4Interface(check.ip):
+            result["message"] = f"{check.device} {short_iface(port)} is {have}, expected {check.ip}"
+            return False
+        if check.subnet and have.network != IPv4Network(check.subnet, strict=False):
+            result["message"] = f"{check.device} {short_iface(port)} is {have}, expected an address in {check.subnet}"
+            return False
+        if check.up and not up:
+            result["message"] = f"{check.device} {short_iface(port)} is {have} but the link is down"
+            result["diagnosis"] = "check the cable and 'no shutdown' on both ends"
+            return False
+        result["message"] = f"{check.device} {short_iface(port)} is {have}" + (" and up" if check.up else "")
+        return True
 
     if isinstance(check, PathCheck):
-        _require_node(topo, check.source)
-        dst = topo.resolve_target(check.to)
-        probe = runner.path(check.source, dst)
-        result["output"] = probe.output
-        result["path"] = probe.hops
-        remaining = iter(probe.hops)
-        ok = probe.ok and all(node in remaining for node in check.through)  # ordered subsequence
-        shown = " -> ".join(probe.hops) or "(nothing)"
-        result["message"] = f"traffic {check.source} to {check.to} went {shown}" + ("" if ok else f", expected it through {' -> '.join(check.through)}")
-        if not ok:
-            result["diagnosis"] = sim.explain(check.source, dst)
+        _device(net, check.source)
+        dst = _target(net, check.to)
+        reached, names, out = prober.path(check.source, dst)
+        it = iter(names)
+        ok = reached and all(n in it for n in check.through)
+        result.update(output=out, path=names)
+        result["message"] = f"route from {check.source} to {check.to}: {' -> '.join(names)}" + ("" if ok else f", expected through {' -> '.join(check.through)}")
+        if not ok and not reached:
+            _, _, _, reason = SimProber(net).ping(check.source, dst)
+            result["diagnosis"] = reason
         return ok
+
+    if isinstance(check, VlanCheck):
+        dev = _device(net, check.device, "switch")
+        port = _norm_port(check.port)
+        sp = dev.switch.ports.get(port)
+        if sp is None:
+            raise ValueError(f"{check.device} has no port {short_iface(port)}")
+        result["output"] = f"{short_iface(port)}: mode {sp.mode}, access VLAN {sp.access_vlan}"
+        if check.mode and sp.mode != check.mode:
+            result["message"] = f"{check.device} {short_iface(port)} is in {sp.mode} mode, expected {check.mode}"
+            return False
+        if check.vlan is not None and (sp.mode != "access" or sp.access_vlan != check.vlan):
+            result["message"] = f"{check.device} {short_iface(port)} is not an access port in VLAN {check.vlan}"
+            return False
+        result["message"] = f"{check.device} {short_iface(port)} is {sp.mode}" + (f" in VLAN {sp.access_vlan}" if sp.mode == "access" else "")
+        return True
+
+    if isinstance(check, AclCheck):
+        dev = _device(net, check.device, "router")
+        port = _norm_port(check.port)
+        cfg = dev.router.interfaces.get(port)
+        if cfg is None:
+            raise ValueError(f"{check.device} has no interface {short_iface(port)}")
+        name = cfg.acl_in if check.direction == "in" else cfg.acl_out
+        if not name:
+            result["message"] = f"no ACL is applied {check.direction} on {check.device} {short_iface(port)}"
+            return False
+        acl = dev.router.acls.get(name)
+        if acl is None:
+            result["message"] = f"ACL {name} is applied on {short_iface(port)} but it is not defined"
+            return False
+        if check.kind and acl.kind != check.kind:
+            result["message"] = f"ACL {name} is {acl.kind}, the lab asks for an {check.kind} ACL"
+            return False
+        result["message"] = f"{acl.kind} ACL {name} is applied {check.direction} on {check.device} {short_iface(port)}"
+        return True
 
     raise ValueError(f"unsupported check type '{check.type}'")

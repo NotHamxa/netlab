@@ -1,0 +1,50 @@
+id: lab2-static-routing
+order: 2
+title: "Lab 2: Static routing across three routers"
+summary: Address point-to-point links between routers and write static routes so two branch PCs can talk.
+difficulty: medium
+description: |
+  The cables are in place: **PC1 - R1 - R2 - R3 - PC3**. Nothing is configured yet.
+
+  | Link | Subnet | Addresses |
+  |---|---|---|
+  | PC1 - R1 Gi0/0 | 192.168.1.0/24 | R1 `.1`, PC1 `.10` |
+  | R1 Gi0/1 - R2 Gi0/0 | 10.0.12.0/30 | R1 `.1`, R2 `.2` |
+  | R2 Gi0/1 - R3 Gi0/0 | 10.0.23.0/30 | R2 `.1`, R3 `.2` |
+  | R3 Gi0/1 - PC3 | 192.168.3.0/24 | R3 `.1`, PC3 `.10` |
+
+  **Tasks**
+  1. Configure every router interface (`ip address ...`, `no shutdown`) and both PCs.
+  2. Add **static routes** (`ip route <network> <mask> <next-hop>`) so every router can reach
+     both PC networks. R2 needs two routes; R1 and R3 can use one each (or a default route).
+  3. Check with `show ip route` and `ping` / `tracert`.
+
+  Remember: the reply needs a route back too.
+requirements:
+  devices: { PC1: pc, PC3: pc, R1: router, R2: router, R3: router }
+  maxDevices: 6
+starterTopology: |
+  name: lab2
+  devices:
+    PC1: { type: pc, position: { x: 0, y: 200 } }
+    R1: { type: router, position: { x: 260, y: 200 } }
+    R2: { type: router, position: { x: 520, y: 40 } }
+    R3: { type: router, position: { x: 780, y: 200 } }
+    PC3: { type: pc, position: { x: 1040, y: 200 } }
+  links:
+    - { a: { device: PC1, port: FastEthernet0 }, b: { device: R1, port: GigabitEthernet0/0 } }
+    - { a: { device: R1, port: GigabitEthernet0/1 }, b: { device: R2, port: GigabitEthernet0/0 } }
+    - { a: { device: R2, port: GigabitEthernet0/1 }, b: { device: R3, port: GigabitEthernet0/0 } }
+    - { a: { device: R3, port: GigabitEthernet0/1 }, b: { device: PC3, port: FastEthernet0 } }
+checks:
+  - { id: r1-up, type: interface, title: "R1 Gi0/1 is 10.0.12.1/30 and up", device: R1, port: Gi0/1, ip: 10.0.12.1/30, points: 5 }
+  - { id: r2-up, type: interface, title: "R2 Gi0/1 is 10.0.23.1/30 and up", device: R2, port: Gi0/1, ip: 10.0.23.1/30, points: 5 }
+  - { id: r1-route, type: route, title: "R1 has a route to 192.168.3.0/24 (or a default route)", device: R1, destination: 192.168.3.0/24, points: 5,
+      hint: "R1 only knows its connected networks. Point a static route at R2 (10.0.12.2)." }
+  - { id: r2-route-1, type: route, title: "R2 has a route to 192.168.1.0/24", device: R2, destination: 192.168.1.0/24, via: 10.0.12.1, points: 5 }
+  - { id: r2-route-3, type: route, title: "R2 has a route to 192.168.3.0/24", device: R2, destination: 192.168.3.0/24, via: 10.0.23.2, points: 5 }
+  - { id: r3-route, type: route, title: "R3 has a route to 192.168.1.0/24", device: R3, destination: 192.168.1.0/24, points: 5 }
+  - { id: ping-13, type: ping, title: "PC1 can ping PC3", from: PC1, to: PC3, points: 10,
+      hint: "Use tracert from PC1 to see where the packets stop, then check that router's routing table." }
+  - { id: ping-31, type: ping, title: "PC3 can ping PC1", from: PC3, to: PC1, points: 5 }
+  - { id: path, type: path, title: "Traffic goes PC1 -> R1 -> R2 -> R3 -> PC3", from: PC1, to: PC3, through: [R1, R2, R3], points: 5 }

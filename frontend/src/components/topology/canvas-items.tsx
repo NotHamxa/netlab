@@ -10,68 +10,73 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react'
-import { MonitorIcon, NetworkIcon, RouterIcon } from 'lucide-react'
+import { shortPort } from '@/lib/topology'
+import type { DeviceType } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { DeviceIcon } from './DeviceIcon'
 
-export type ItemStatus = 'path' | 'fail' | 'cable' | null
+export type ItemStatus = 'path' | 'fail' | 'pick' | 'packet' | null
 export type DeviceData = {
   name: string
-  kind: 'host' | 'router'
-  ifaces: { network: string; ip: string | null }[]
+  type: DeviceType
+  addresses: string[]
   status: ItemStatus
   issue: 'error' | 'warning' | null
 }
-export type SwitchData = { name: string; subnet: string | null; ports: number; status: ItemStatus; issue: 'error' | 'warning' | null }
 export type DeviceNodeType = Node<DeviceData, 'device'>
-export type SwitchNodeType = Node<SwitchData, 'switch'>
 
-export type CableData = { sourceIp?: string | null; targetIp?: string | null; state: 'ok' | 'fail' | null; link: boolean }
+export type PacketAnim = { key: string; kind: string; reverse: boolean; dropped: boolean }
+export type CableData = {
+  aPort: string
+  bPort: string
+  aUp: boolean
+  bUp: boolean
+  labels: boolean
+  state: 'ok' | 'fail' | null
+  packet: PacketAnim | null
+}
 export type CableEdgeType = Edge<CableData, 'cable'>
 
-const handleStyle = { width: 10, height: 10, top: -5 }
+export const PACKET_COLORS: Record<string, string> = { ARP: '#facc15', ICMP: '#c084fc', TCP: '#38bdf8', UDP: '#4ade80' }
 
-function IssueDot({ issue }: { issue: 'error' | 'warning' | null }) {
-  if (!issue) return null
-  return (
-    <span
-      className={cn(
-        'absolute -top-1 -right-1 size-3 rounded-full ring-2 ring-background',
-        issue === 'error' ? 'bg-red-500' : 'bg-amber-400',
-      )}
-    />
-  )
-}
+const hidden = { opacity: 0, width: 1, height: 1, minWidth: 1, minHeight: 1, border: 0, top: '50%', left: '50%' }
 
-const statusRing: Record<Exclude<ItemStatus, null>, string> = {
-  path: 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-background',
-  fail: 'ring-2 ring-red-500 ring-offset-2 ring-offset-background',
-  cable: 'ring-2 ring-sky-500 ring-offset-2 ring-offset-background animate-pulse',
+const ring: Record<Exclude<ItemStatus, null>, string> = {
+  path: 'ring-2 ring-emerald-500',
+  fail: 'ring-2 ring-red-500',
+  pick: 'ring-2 ring-sky-500 animate-pulse',
+  packet: 'ring-2 ring-violet-500',
 }
 
 export function DeviceNode({ data, selected }: NodeProps<DeviceNodeType>) {
-  const Icon = data.kind === 'router' ? RouterIcon : MonitorIcon
   return (
-    <div className="group flex min-w-28 flex-col items-center gap-1">
-      <Handle type="source" position={Position.Top} style={handleStyle} className="opacity-0 group-hover:opacity-100" />
+    <div className="flex min-w-24 flex-col items-center">
+      <Handle type="source" position={Position.Top} isConnectable={false} style={hidden} />
+      <Handle type="target" position={Position.Top} isConnectable={false} style={hidden} />
       <div
         className={cn(
-          'relative flex size-14 items-center justify-center rounded-xl border-2 bg-card shadow-sm transition-colors',
-          data.kind === 'router' ? 'border-amber-300 text-amber-700' : 'border-sky-300 text-sky-700',
-          selected && 'border-primary',
-          data.status && statusRing[data.status],
+          'relative rounded-lg p-1 transition-shadow',
+          selected && 'bg-sky-100/70 ring-1 ring-sky-400',
+          data.status && ring[data.status],
         )}
       >
-        <Icon className="size-7" strokeWidth={1.75} />
-        <IssueDot issue={data.issue} />
+        <DeviceIcon type={data.type} className="h-11 w-16 drop-shadow-sm" />
+        {data.issue && (
+          <span
+            className={cn(
+              'absolute -top-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-white',
+              data.issue === 'error' ? 'bg-red-500' : 'bg-amber-400',
+            )}
+          />
+        )}
       </div>
-      <div className="rounded bg-background/80 px-1 text-xs font-semibold leading-tight">{data.name}</div>
-      {data.ifaces.length > 0 && (
-        <div className="flex flex-col items-center gap-px rounded-md border bg-background/95 px-1.5 py-0.5 shadow-xs">
-          {data.ifaces.map((i) => (
-            <div key={i.network} className="flex items-baseline gap-1 whitespace-nowrap text-[10px] leading-tight">
-              <span className="text-muted-foreground">{i.network}</span>
-              <span className={cn('font-mono', i.ip ? 'text-foreground' : 'text-amber-600 italic')}>{i.ip ?? 'no IP'}</span>
-            </div>
+      <div className="mt-0.5 rounded px-1 text-[11px] font-semibold leading-tight text-slate-800">{data.name}</div>
+      {data.addresses.length > 0 && (
+        <div className="mt-0.5 flex flex-col items-center rounded border border-slate-200 bg-white/90 px-1 py-px font-mono text-[9px] leading-tight text-slate-600">
+          {data.addresses.map((a) => (
+            <span key={a} className="whitespace-nowrap">
+              {a}
+            </span>
           ))}
         </div>
       )}
@@ -79,64 +84,89 @@ export function DeviceNode({ data, selected }: NodeProps<DeviceNodeType>) {
   )
 }
 
-export function SwitchNode({ data, selected }: NodeProps<SwitchNodeType>) {
-  return (
-    <div className="group relative">
-      <Handle type="source" position={Position.Top} style={handleStyle} className="opacity-0 group-hover:opacity-100" />
-      <div
-        className={cn(
-          'relative flex items-center gap-2 rounded-lg border-2 border-emerald-300 bg-card px-3 py-2 shadow-sm',
-          selected && 'border-primary',
-          data.status && statusRing[data.status],
-        )}
-      >
-        <NetworkIcon className="size-5 text-emerald-700" strokeWidth={1.75} />
-        <div className="leading-tight">
-          <div className="text-xs font-semibold">{data.name}</div>
-          <div className="font-mono text-[10px] text-muted-foreground">{data.subnet ?? 'no subnet'}</div>
-        </div>
-        <IssueDot issue={data.issue} />
-      </div>
-    </div>
-  )
-}
-
-// --- floating straight edges (connect node borders, not fixed handles) ------------
-function center(node: InternalNode) {
+// --- floating straight cables --------------------------------------------------------
+function iconBox(node: InternalNode) {
+  // the cable attaches to the icon (top ~52px of the node); 'below' is the height of the name/address labels
   const { x, y } = node.internals.positionAbsolute
-  return { x: x + (node.measured.width ?? 0) / 2, y: y + (node.measured.height ?? 0) / 2 }
+  const w = node.measured.width ?? 0
+  const h = node.measured.height ?? 52
+  return { cx: x + w / 2, cy: y + 26, w: 34, h: 24, below: Math.max(0, h - 52) }
 }
 
-function intersection(node: InternalNode, other: InternalNode) {
-  const w = (node.measured.width ?? 0) / 2
-  const h = (node.measured.height ?? 0) / 2
-  const c = center(node)
-  const o = center(other)
-  if (!w || !h) return c
-  const xx1 = (o.x - c.x) / (2 * w) - (o.y - c.y) / (2 * h)
-  const yy1 = (o.x - c.x) / (2 * w) + (o.y - c.y) / (2 * h)
-  const a = 1 / (Math.abs(xx1) + Math.abs(yy1) || 1)
-  return { x: w * (a * xx1 + a * yy1) + c.x, y: h * (-a * xx1 + a * yy1) + c.y }
+function border(from: ReturnType<typeof iconBox>, to: ReturnType<typeof iconBox>) {
+  const dx = to.cx - from.cx
+  const dy = to.cy - from.cy
+  if (!dx && !dy) return { x: from.cx, y: from.cy }
+  const scale = 1 / Math.max(Math.abs(dx) / from.w, Math.abs(dy) / from.h)
+  const p = { x: from.cx + dx * scale, y: from.cy + dy * scale }
+  // leaving through the bottom: start below the name and address labels so the cable never crosses them
+  if (dy > 0 && Math.abs(dy) / from.h >= Math.abs(dx) / from.w && from.below) {
+    const extra = from.below + 4
+    return { x: p.x + (dx / dy) * extra, y: p.y + extra }
+  }
+  return p
+}
+
+const along = (a: { x: number; y: number }, b: { x: number; y: number }, dist: number) => {
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1
+  return { x: a.x + ((b.x - a.x) * dist) / len, y: a.y + ((b.y - a.y) * dist) / len }
 }
 
 export function CableEdge({ id, source, target, data, selected }: EdgeProps<CableEdgeType>) {
   const s = useInternalNode(source)
   const t = useInternalNode(target)
-  if (!s || !t) return null
-  const a = intersection(s, t)
-  const b = intersection(t, s)
+  if (!s || !t || !data) return null
+  const sb = iconBox(s)
+  const tb = iconBox(t)
+  const a = border(sb, tb)
+  const b = border(tb, sb)
   const [path] = getStraightPath({ sourceX: a.x, sourceY: a.y, targetX: b.x, targetY: b.y })
-  const stroke =
-    data?.state === 'ok' ? '#10b981' : data?.state === 'fail' ? '#ef4444' : selected ? '#0284c7' : data?.link ? '#d97706' : '#64748b'
+  const stroke = data.state === 'ok' ? '#10b981' : data.state === 'fail' ? '#ef4444' : selected ? '#0284c7' : '#1f2937'
+  const la = along(a, b, 14)
+  const lb = along(b, a, 14)
+  const len = Math.hypot(b.x - a.x, b.y - a.y)
+  const ta = along(a, b, Math.min(42, len * 0.3))
+  const tbp = along(b, a, Math.min(42, len * 0.3))
+  const nx = -(b.y - a.y) / (len || 1)
+  const ny = (b.x - a.x) / (len || 1)
+  const light = (up: boolean) => (up ? '#22c55e' : '#ef4444')
+  const pk = data.packet
   return (
-    <BaseEdge
-      id={id}
-      path={path}
-      style={{ stroke, strokeWidth: data?.state || selected ? 3.5 : 2.5, strokeLinecap: 'round' }}
-      interactionWidth={18}
-    />
+    <>
+      <BaseEdge id={id} path={path} style={{ stroke, strokeWidth: data.state || selected ? 3 : 1.6 }} interactionWidth={16} />
+      <circle cx={la.x} cy={la.y} r={4.2} fill={light(data.aUp && data.bUp)} stroke="white" strokeWidth={1.2} />
+      <circle cx={lb.x} cy={lb.y} r={4.2} fill={light(data.aUp && data.bUp)} stroke="white" strokeWidth={1.2} />
+      {data.labels && len > 90 && (
+        <>
+          <text x={ta.x + nx * 9} y={ta.y + ny * 9} fontSize={9} textAnchor="middle" dominantBaseline="middle" className="fill-slate-500 font-mono">
+            {shortPort(data.aPort)}
+          </text>
+          <text x={tbp.x + nx * 9} y={tbp.y + ny * 9} fontSize={9} textAnchor="middle" dominantBaseline="middle" className="fill-slate-500 font-mono">
+            {shortPort(data.bPort)}
+          </text>
+        </>
+      )}
+      {pk && (
+        <g key={pk.key}>
+          <g>
+            <g transform="translate(-10,-7)">
+              <rect width={20} height={14} rx={2} fill={PACKET_COLORS[pk.kind] ?? '#c084fc'} stroke="#1f2937" strokeWidth={1.2} />
+              <path d="M1 1 L10 8 L19 1" fill="none" stroke="#1f2937" strokeWidth={1.1} />
+            </g>
+            <animateMotion dur="0.75s" fill="freeze" path={path} keyPoints={pk.reverse ? '1;0' : '0;1'} keyTimes="0;1" calcMode="linear" />
+          </g>
+          {pk.dropped && (
+            <g opacity={0} transform={`translate(${(pk.reverse ? a : b).x},${(pk.reverse ? a : b).y})`}>
+              <circle r={9} fill="white" stroke="#ef4444" strokeWidth={2} />
+              <path d="M-4 -4 L4 4 M4 -4 L-4 4" stroke="#ef4444" strokeWidth={2.4} strokeLinecap="round" />
+              <animate attributeName="opacity" from="0" to="1" begin="0.75s" dur="0.15s" fill="freeze" />
+            </g>
+          )}
+        </g>
+      )}
+    </>
   )
 }
 
-export const nodeTypes = { device: DeviceNode, switch: SwitchNode }
+export const nodeTypes = { device: DeviceNode }
 export const edgeTypes = { cable: CableEdge }

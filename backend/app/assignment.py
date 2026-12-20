@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Union
 import yaml
 from pydantic import Field
 
-from app.topology import CamelModel
+from app.net.model import CamelModel, DeviceType
 
 
 class CheckBase(CamelModel):
@@ -35,32 +35,50 @@ class TcpCheck(CheckBase):
 
 class RouteCheck(CheckBase):
     type: Literal["route"]
-    node: str
+    device: str
     destination: str  # "default" or CIDR
-    via: str | None = None  # node name or IP
+    via: str | None = None  # device name, Device:Port or IP
 
 
 class InterfaceCheck(CheckBase):
     type: Literal["interface"]
-    node: str
-    network: str
-    ip: str | None = None  # exact address required, e.g. "10.0.1.10/24"
-    subnet: str | None = None  # or: any address inside this subnet
+    device: str
+    port: str  # e.g. Gi0/0, GigabitEthernet0/0.10, Fa0
+    ip: str | None = None  # exact "10.0.1.1/24"
+    subnet: str | None = None  # or any address in this subnet
+    up: bool = True  # also require the interface to be up/up
 
 
 class PathCheck(CheckBase):
     type: Literal["path"]
     source: str = Field(alias="from")
     to: str
-    through: list[str]  # node names the traffic must pass, in order
+    through: list[str]
 
 
-Check = Annotated[Union[PingCheck, TcpCheck, RouteCheck, InterfaceCheck, PathCheck], Field(discriminator="type")]
+class VlanCheck(CheckBase):
+    type: Literal["vlan"]
+    device: str
+    port: str
+    vlan: int | None = None  # access VLAN expected
+    mode: Literal["access", "trunk"] | None = None
+
+
+class AclCheck(CheckBase):
+    type: Literal["acl"]
+    device: str
+    port: str
+    direction: Literal["in", "out"]
+    kind: Literal["standard", "extended"] | None = None
+
+
+Check = Annotated[Union[PingCheck, TcpCheck, RouteCheck, InterfaceCheck, PathCheck, VlanCheck, AclCheck],
+                  Field(discriminator="type")]
 
 
 class Requirements(CamelModel):
-    nodes: dict[str, Literal["host", "router"]] = Field(default_factory=dict)
-    max_nodes: int | None = None
+    devices: dict[str, DeviceType] = Field(default_factory=dict)
+    max_devices: int | None = None
 
 
 class Assignment(CamelModel):
@@ -68,6 +86,7 @@ class Assignment(CamelModel):
     title: str
     summary: str = ""
     difficulty: Literal["easy", "medium", "hard"] = "easy"
+    order: int = 100
     description: str = ""
     requirements: Requirements = Field(default_factory=Requirements)
     starter_topology: str = ""
@@ -83,8 +102,5 @@ class Assignment(CamelModel):
 
 
 def load_assignments(folder: Path) -> dict[str, Assignment]:
-    assignments = {}
-    for path in sorted(folder.glob("*.yaml")):
-        assignment = Assignment.from_file(path)
-        assignments[assignment.id] = assignment
-    return assignments
+    found = [Assignment.from_file(p) for p in sorted(folder.glob("*.yaml"))]
+    return {a.id: a for a in sorted(found, key=lambda a: (a.order, a.id))}

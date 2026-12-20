@@ -7,276 +7,234 @@ import {
   ReactFlowProvider,
   useNodesInitialized,
   useReactFlow,
+  type Edge,
   type Node,
   type NodeChangeset,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { CableIcon, MailIcon, MonitorIcon, NetworkIcon, RouterIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { CableIcon, MailIcon, MousePointer2Icon, TagIcon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as RMouseEvent } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
-  DEVICE_PREFIX,
-  NET_PREFIX,
-  addItem,
+  PORTS,
+  TYPE_LABEL,
+  addDevice,
+  adminUp,
   connect,
-  disconnect,
-  parseId,
+  deviceAddresses,
+  linkId,
   removeDevice,
-  removeNetwork,
-  type CanvasKind,
+  removeLink,
+  shortPort,
+  usedPorts,
 } from '@/lib/topology'
-import type { Issue, Topology } from '@/lib/types'
+import type { DeviceType, Issue, SimEvent, Topology } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { edgeTypes, nodeTypes, type CableEdgeType, type ItemStatus } from './canvas-items'
-
-const FIT_EDIT = { padding: { top: '80px', bottom: '50px', x: '70px' }, maxZoom: 1.1 } as const
-const FIT_VIEW = { padding: { top: '24px', bottom: '24px', x: '24px' }, maxZoom: 1.1 } as const
+import { DeviceIcon } from './DeviceIcon'
 
 export type Highlight = { edges: string[]; nodes: string[]; failNode?: string | null; ok: boolean }
 
 type Props = {
   topology: Topology
   onChange?: (topology: Topology) => void // omit for read-only
-  selected?: string | null
-  onSelect?: (id: string | null) => void
+  onOpenDevice?: (name: string) => void
+  onPacket?: (from: string, to: string) => void
   highlight?: Highlight | null
+  activeEvent?: SimEvent | null
   issues?: Issue[]
   className?: string
-  /** Packet tool: called with (source device, destination device) after two clicks on the canvas */
-  onPacket?: (from: string, to: string) => void
 }
 
 type Tool = 'select' | 'cable' | 'packet'
+type PortMenu = { device: string; x: number; y: number }
 
-const PALETTE: { kind: CanvasKind; label: string; icon: typeof MonitorIcon }[] = [
-  { kind: 'host', label: 'PC / Host', icon: MonitorIcon },
-  { kind: 'router', label: 'Router', icon: RouterIcon },
-  { kind: 'switch', label: 'Switch (LAN)', icon: NetworkIcon },
-]
+const PALETTE: DeviceType[] = ['router', 'switch', 'pc', 'server']
+const FIT_EDIT = { padding: { top: '80px', bottom: '40px', x: '60px' }, maxZoom: 1.1 } as const
+const FIT_VIEW = { padding: { top: '24px', bottom: '24px', x: '24px' }, maxZoom: 1.1 } as const
 
 function issueMap(issues: Issue[] = []): Map<string, 'error' | 'warning'> {
   const map = new Map<string, 'error' | 'warning'>()
   for (const issue of issues) {
     const [section, name] = issue.path.split('.')
-    const id = section === 'nodes' && name ? DEVICE_PREFIX + name : section === 'networks' && name ? NET_PREFIX + name : null
-    if (id && map.get(id) !== 'error') map.set(id, issue.level)
+    if (section === 'devices' && name && map.get(name) !== 'error') map.set(name, issue.level)
   }
   return map
 }
 
-function Canvas({ topology, onChange, selected = null, onSelect, highlight, issues, className, onPacket }: Props) {
+function Canvas({ topology, onChange, onOpenDevice, onPacket, highlight, activeEvent, issues, className }: Props) {
   const readOnly = !onChange
   const flow = useReactFlow()
+  const wrapper = useRef<HTMLDivElement>(null)
   const [nodes, setNodes] = useState<Node[]>([])
   const [tool, setTool] = useState<Tool>('select')
-  const [cableFrom, setCableFrom] = useState<string | null>(null) // first click of the cable or packet tool
-  const picking = tool !== 'select'
-  const issueById = useMemo(() => issueMap(issues), [issues])
+  const [first, setFirst] = useState<{ device: string; port?: string } | null>(null)
+  const [menu, setMenu] = useState<PortMenu | null>(null)
+  const [labels, setLabels] = useState(true)
+  const [selectedEdge, setSelectedEdge] = useState<string | null>(null)
+  const [selectedNode, setSelectedNode] = useState<string | null>(null)
+  const issueByDevice = useMemo(() => issueMap(issues), [issues])
 
-  // nodes are added after the first render, so fit the view ourselves once they have been measured
   const initialized = useNodesInitialized()
   const fitted = useRef(false)
   useEffect(() => {
     if (initialized && !fitted.current && nodes.length) {
       fitted.current = true
-      // let React Flow store the measured sizes first (setTimeout, not rAF: rAF is paused in background tabs)
       setTimeout(() => flow.fitView(readOnly ? FIT_VIEW : FIT_EDIT), 30)
     }
   }, [initialized, nodes.length, flow, readOnly])
 
-  // Rebuild canvas nodes whenever the topology (or decorations) change, keeping measured sizes.
+  // nodes follow the topology; keep measured sizes from the previous render
   useEffect(() => {
-    const status = (id: string, name: string): ItemStatus =>
-      cableFrom === id ? 'cable' : highlight?.failNode === name ? 'fail' : highlight?.nodes.includes(name) ? 'path' : null
+    const localDrop = activeEvent && activeEvent.fromDevice === activeEvent.toDevice ? activeEvent.toDevice : null
+    const status = (name: string): ItemStatus =>
+      first?.device === name ? 'pick'
+        : localDrop === name || highlight?.failNode === name ? 'fail'
+          : activeEvent && activeEvent.toDevice === name ? 'packet'
+            : highlight?.nodes.includes(name) ? 'path' : null
     setNodes((prev) => {
       const prevById = new Map(prev.map((n) => [n.id, n]))
-      const auto = (i: number) => ({ x: 80 + (i % 5) * 190, y: 60 + Math.floor(i / 5) * 170 })
-      const devices: Node[] = Object.entries(topology.nodes).map(([name, d], i) => {
-        const id = DEVICE_PREFIX + name
-        return {
-          ...prevById.get(id),
-          id,
-          type: 'device',
-          position: d.position ?? prevById.get(id)?.position ?? auto(i),
-          selected: selected === id,
-          data: {
-            name,
-            kind: d.kind,
-            ifaces: d.interfaces.map((x) => ({ network: x.network, ip: x.ip || null })),
-            status: status(id, name),
-            issue: issueById.get(id) ?? null,
-          },
-        }
-      })
-      const switches: Node[] = Object.entries(topology.networks)
-        .filter(([, n]) => n.kind === 'switch')
-        .map(([name, n], i) => {
-          const id = NET_PREFIX + name
-          return {
-            ...prevById.get(id),
-            id,
-            type: 'switch',
-            position: n.position ?? prevById.get(id)?.position ?? auto(i + devices.length),
-            selected: selected === id,
-            data: {
-              name,
-              subnet: n.subnet ?? null,
-              ports: 0,
-              status: status(id, ''),
-              issue: issueById.get(id) ?? null,
-            },
-          }
-        })
-      return [...devices, ...switches]
+      return Object.entries(topology.devices).map(([name, d], i) => ({
+        ...prevById.get(name),
+        id: name,
+        type: 'device',
+        position: d.position ?? prevById.get(name)?.position ?? { x: 80 + (i % 5) * 200, y: 60 + Math.floor(i / 5) * 180 },
+        selected: selectedNode === name,
+        data: { name, type: d.type, addresses: deviceAddresses(d), status: status(name), issue: issueByDevice.get(name) ?? null },
+      }))
     })
-  }, [topology, selected, highlight, issueById, cableFrom])
+  }, [topology, highlight, issueByDevice, first, activeEvent, selectedNode])
 
   const edges = useMemo<CableEdgeType[]>(() => {
-    const list: CableEdgeType[] = []
-    // cables the packet actually crossed are green; where it died is shown by the red ring on that device
-    const state = (id: string) => (highlight?.edges.includes(id) ? ('ok' as const) : null)
-    const linkEnds = new Map<string, { device: string; ip?: string | null }[]>()
-    for (const [device, d] of Object.entries(topology.nodes)) {
-      for (const iface of d.interfaces) {
-        const net = topology.networks[iface.network]
-        if (!net) continue
-        if (net.kind === 'link') {
-          linkEnds.set(iface.network, [...(linkEnds.get(iface.network) ?? []), { device, ip: iface.ip }])
-          continue
-        }
-        const id = `cable:${device}:${iface.network}`
-        list.push({
-          id,
-          type: 'cable',
-          source: DEVICE_PREFIX + device,
-          target: NET_PREFIX + iface.network,
-          selected: selected === id,
-          animated: !!state(id),
-          data: { sourceIp: iface.ip, state: state(id), link: false },
-        })
+    const ev = activeEvent && activeEvent.fromDevice !== activeEvent.toDevice ? activeEvent : null
+    return topology.links.map((l) => {
+      const id = linkId(l)
+      const onPath = highlight?.edges.includes(id)
+      let packet = null
+      if (ev) {
+        const forward = l.a.device === ev.fromDevice && l.a.port === ev.fromPort && l.b.device === ev.toDevice && l.b.port === ev.toPort
+        const reverse = l.b.device === ev.fromDevice && l.b.port === ev.fromPort && l.a.device === ev.toDevice && l.a.port === ev.toPort
+        if (forward || reverse) packet = { key: `${ev.id}`, kind: ev.kind, reverse, dropped: ev.status === 'dropped' }
       }
-    }
-    for (const [network, ends] of linkEnds) {
-      if (ends.length !== 2) continue
-      const id = `link:${network}`
-      list.push({
+      return {
         id,
         type: 'cable',
-        source: DEVICE_PREFIX + ends[0].device,
-        target: DEVICE_PREFIX + ends[1].device,
-        selected: selected === id,
-        animated: !!state(id),
-        data: { sourceIp: ends[0].ip, targetIp: ends[1].ip, state: state(id), link: true },
-      })
-    }
-    return list
-  }, [topology, selected, highlight])
+        source: l.a.device,
+        target: l.b.device,
+        selected: selectedEdge === id,
+        data: {
+          aPort: l.a.port,
+          bPort: l.b.port,
+          aUp: adminUp(topology, l.a.device, l.a.port),
+          bUp: adminUp(topology, l.b.device, l.b.port),
+          labels,
+          state: onPath ? (highlight?.ok ? 'ok' : 'ok') : null,
+          packet,
+        },
+      }
+    })
+  }, [topology, highlight, activeEvent, labels, selectedEdge])
 
-  // selection and deletion are owned by the topology state, so only apply position/size changes here
   const onNodesChange = useCallback((changes: NodeChangeset<Node>) => {
     for (const change of changes.toArray()) if (change.type === 'select' || change.type === 'remove') changes.remove(change)
     setNodes((ns) => changes.applyTo(ns))
   }, [])
 
-  const tryConnect = useCallback(
-    (a: string, b: string) => {
-      if (!onChange) return
-      try {
-        onChange(connect(topology, a, b))
-      } catch (e) {
-        toast.error((e as Error).message)
-      }
-    },
-    [onChange, topology],
-  )
+  const resetTool = () => {
+    setFirst(null)
+    setMenu(null)
+  }
 
-  const onNodeClick = (_: unknown, node: Node) => {
+  const chooseTool = (t: Tool) => {
+    setTool((cur) => (cur === t ? 'select' : t))
+    resetTool()
+  }
+
+  const onNodeClick = (event: RMouseEvent, node: Node) => {
     if (tool === 'cable' && !readOnly) {
-      if (!cableFrom) setCableFrom(node.id)
-      else {
-        tryConnect(cableFrom, node.id)
-        setCableFrom(null)
-      }
+      const box = wrapper.current?.getBoundingClientRect()
+      setMenu({ device: node.id, x: event.clientX - (box?.left ?? 0), y: event.clientY - (box?.top ?? 0) })
       return
     }
     if (tool === 'packet') {
-      const { type, name } = parseId(node.id)
-      if (type !== 'device') {
-        toast.info('Packets go between devices: pick a PC or a router.')
-        return
-      }
-      if (!cableFrom) setCableFrom(node.id)
+      const d = topology.devices[node.id]
+      if (d.type === 'switch') return void toast.info('Pick a PC, server or router: a layer-2 switch has no IP address.')
+      if (!first) setFirst({ device: node.id })
       else {
-        onPacket?.(parseId(cableFrom).name, name)
-        setCableFrom(null)
+        onPacket?.(first.device, node.id)
+        setFirst(null)
       }
       return
     }
-    onSelect?.(node.id)
+    setSelectedEdge(null)
+    setSelectedNode(node.id)
+    onOpenDevice?.(node.id)
   }
 
-  const toggleTool = (t: Tool) => {
-    setTool((cur) => (cur === t ? 'select' : t))
-    setCableFrom(null)
+  const pickPort = (device: string, port: string) => {
+    setMenu(null)
+    if (!first) {
+      setFirst({ device, port })
+      return
+    }
+    if (!onChange || !first.port) return
+    try {
+      onChange(connect(topology, { device: first.device, port: first.port }, { device, port }))
+      toast.success(`Cabled ${first.device} ${shortPort(first.port)} to ${device} ${shortPort(port)}`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+    setFirst(null)
   }
 
   const onNodeDragStop = (_: unknown, __: Node, dragged: Node[]) => {
     if (!onChange) return
     let next = topology
     for (const n of dragged) {
-      const { type, name } = parseId(n.id)
-      const position = { x: Math.round(n.position.x), y: Math.round(n.position.y) }
-      if (type === 'device' && next.nodes[name]) next = { ...next, nodes: { ...next.nodes, [name]: { ...next.nodes[name], position } } }
-      if (type === 'network' && next.networks[name])
-        next = { ...next, networks: { ...next.networks, [name]: { ...next.networks[name], position } } }
+      const d = next.devices[n.id]
+      if (d) next = { ...next, devices: { ...next.devices, [n.id]: { ...d, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) } } } }
     }
     onChange(next)
   }
 
-  const onDelete = ({ nodes: gone, edges: cut }: { nodes: Node[]; edges: CableEdgeType[] }) => {
+  const onDelete = ({ nodes: gone, edges: cut }: { nodes: Node[]; edges: Edge[] }) => {
     if (!onChange) return
     let next = topology
-    for (const n of gone) {
-      const { type, name } = parseId(n.id)
-      next = type === 'device' ? removeDevice(next, name) : removeNetwork(next, name)
-    }
-    for (const e of cut) {
-      const [kind, a, b] = e.id.split(':')
-      if (kind === 'link' && next.networks[a]) next = removeNetwork(next, a)
-      if (kind === 'cable' && next.nodes[a]) next = disconnect(next, a, b)
-    }
-    onSelect?.(null)
+    for (const n of gone) next = removeDevice(next, n.id)
+    for (const e of cut) next = removeLink(next, e.id)
+    setSelectedEdge(null)
+    setSelectedNode(null)
     onChange(next)
   }
 
-  const add = (kind: CanvasKind, position: { x: number; y: number }) => {
+  const add = (type: DeviceType, position: { x: number; y: number }) => {
     if (!onChange) return
-    const [next, id] = addItem(topology, kind, position)
+    const [next, name] = addDevice(topology, type, position)
     onChange(next)
-    onSelect?.(id)
+    toast.success(`Added ${name}`)
   }
 
   const onDrop = (event: DragEvent) => {
     event.preventDefault()
-    const kind = event.dataTransfer.getData('application/netlab') as CanvasKind
-    if (!kind) return
+    const type = event.dataTransfer.getData('application/netlab') as DeviceType
+    if (!type) return
     const p = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
-    add(kind, { x: Math.round(p.x - 50), y: Math.round(p.y - 30) })
+    add(type, { x: Math.round(p.x - 48), y: Math.round(p.y - 26) })
   }
 
-  const addAtCenter = (kind: CanvasKind) => {
-    const box = document.querySelector('.react-flow')?.getBoundingClientRect()
+  const addAtCenter = (type: DeviceType) => {
+    const box = wrapper.current?.getBoundingClientRect()
     const p = box ? flow.screenToFlowPosition({ x: box.x + box.width / 2, y: box.y + box.height / 2 }) : { x: 0, y: 0 }
-    add(kind, { x: Math.round(p.x - 50 + Math.random() * 40), y: Math.round(p.y - 30 + Math.random() * 40) })
+    add(type, { x: Math.round(p.x - 48 + Math.random() * 60), y: Math.round(p.y - 26 + Math.random() * 60) })
   }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setCableFrom(null)
+        resetTool()
         setTool('select')
       }
     }
@@ -284,8 +242,17 @@ function Canvas({ topology, onChange, selected = null, onSelect, highlight, issu
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const hint =
+    tool === 'cable'
+      ? first?.port ? `Cable from ${first.device} ${shortPort(first.port)}: click the other device` : 'Cable: click a device and pick a port'
+      : tool === 'packet'
+        ? first ? `Packet from ${first.device}: click the destination` : 'Packet: click the source device'
+        : null
+
   return (
-    <div className={cn('relative h-full w-full', picking && '[&_.react-flow__pane]:cursor-crosshair [&_.react-flow__node]:cursor-crosshair', className)}
+    <div
+      ref={wrapper}
+      className={cn('relative h-full w-full', tool !== 'select' && '[&_.react-flow__pane]:cursor-crosshair [&_.react-flow__node]:cursor-crosshair', className)}
       onDragOver={(e) => {
         e.preventDefault()
         e.dataTransfer.dropEffect = 'move'
@@ -299,86 +266,137 @@ function Canvas({ topology, onChange, selected = null, onSelect, highlight, issu
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onNodeClick={onNodeClick}
-        onEdgeClick={(_, edge) => onSelect?.(edge.id)}
+        onEdgeClick={(_, e) => {
+          setSelectedNode(null)
+          setSelectedEdge(e.id)
+        }}
         onPaneClick={() => {
-          setCableFrom(null)
-          onSelect?.(null)
+          setMenu(null)
+          setSelectedEdge(null)
+          setSelectedNode(null)
+          if (tool === 'packet') setFirst(null)
         }}
         onNodeDragStop={onNodeDragStop}
-        onConnect={(c) => tryConnect(c.source, c.target)}
         onDelete={onDelete}
         connectionMode={ConnectionMode.Loose}
-        nodesDraggable={!readOnly && !picking}
-        nodesConnectable={!readOnly}
+        nodesDraggable={!readOnly && tool === 'select'}
+        nodesConnectable={false}
         deleteKeyCode={readOnly ? null : ['Delete', 'Backspace']}
         minZoom={0.2}
         proOptions={{ hideAttribution: true }}
         forceColorMode="light"
       >
-        <Background gap={20} size={1.2} />
+        <Background gap={22} size={1.2} color="#cbd5e1" />
         <Controls showInteractive={false} />
         {!readOnly && (
           <Panel position="top-left">
             <div className="flex items-center gap-1 rounded-lg border bg-background/95 p-1 shadow-sm">
-              {PALETTE.map(({ kind, label, icon: Icon }) => (
-                <Tooltip key={kind}>
+              {PALETTE.map((type) => (
+                <Tooltip key={type}>
                   <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="sm"
+                    <button
                       draggable
                       onDragStart={(e) => {
-                        e.dataTransfer.setData('application/netlab', kind)
+                        e.dataTransfer.setData('application/netlab', type)
                         e.dataTransfer.effectAllowed = 'move'
                       }}
-                      onClick={() => addAtCenter(kind)}
-                      className="cursor-grab gap-1.5"
+                      onClick={() => addAtCenter(type)}
+                      className="flex cursor-grab flex-col items-center rounded-md px-1.5 py-0.5 hover:bg-muted"
+                      aria-label={`Add ${TYPE_LABEL[type]}`}
                     >
-                      <Icon className="size-4" />
-                      <span className="hidden lg:inline">{label}</span>
-                    </Button>
+                      <DeviceIcon type={type} className="h-6 w-9" />
+                      <span className="text-[10px] font-medium text-muted-foreground">{TYPE_LABEL[type].split(' ')[0]}</span>
+                    </button>
                   </TooltipTrigger>
-                  <TooltipContent>Drag onto the canvas (or click) to add a {label.toLowerCase()}</TooltipContent>
+                  <TooltipContent>Drag onto the canvas (or click) to add a {TYPE_LABEL[type]}</TooltipContent>
                 </Tooltip>
               ))}
-              <Separator orientation="vertical" className="mx-1 h-6!" />
-              <ToolButton active={tool === 'cable'} onClick={() => toggleTool('cable')} icon={CableIcon} label="Cable"
-                tip="Cable tool: click a device, then another device or switch" />
+              <Separator orientation="vertical" className="mx-1 h-9!" />
+              <ToolButton active={tool === 'select'} onClick={() => chooseTool('select')} icon={MousePointer2Icon} label="Select" tip="Select / move devices; click a device to open it" />
+              <ToolButton active={tool === 'cable'} onClick={() => chooseTool('cable')} icon={CableIcon} label="Cable" tip="Cable: click a device, pick a port, then the other device" />
               {onPacket && (
-                <ToolButton active={tool === 'packet'} onClick={() => toggleTool('packet')} icon={MailIcon} label="Packet"
-                  tip="Packet tool: click the source device, then the destination, to send a ping" />
+                <ToolButton active={tool === 'packet'} onClick={() => chooseTool('packet')} icon={MailIcon} label="Packet" tip="Simple PDU: click the source, then the destination, to send a ping" />
               )}
+              <ToolButton active={labels} toggle onClick={() => setLabels((v) => !v)} icon={TagIcon} label="Ports" tip="Show or hide port labels on cables" />
             </div>
           </Panel>
         )}
-        {picking && (
+        {hint && (
           <Panel position="bottom-center">
             <div className={cn('rounded-md px-3 py-1.5 text-xs font-medium text-white shadow', tool === 'cable' ? 'bg-sky-600' : 'bg-violet-600')}>
-              {tool === 'cable'
-                ? cableFrom ? `Now click what to connect ${parseId(cableFrom).name} to.` : 'Cable: click the first device.'
-                : cableFrom ? `Ping from ${parseId(cableFrom).name}: now click the destination.` : 'Packet: click the source device.'}{' '}
-              Press Esc to stop.
+              {hint}. Press Esc to stop.
             </div>
           </Panel>
         )}
       </ReactFlow>
+
+      {menu && (
+        <PortPicker
+          topology={topology}
+          device={menu.device}
+          x={menu.x}
+          y={menu.y}
+          onPick={(p) => pickPort(menu.device, p)}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   )
 }
 
-function ToolButton({ active, onClick, icon: Icon, label, tip }: {
+function PortPicker({ topology, device, x, y, onPick, onClose }: {
+  topology: Topology
+  device: string
+  x: number
+  y: number
+  onPick: (port: string) => void
+  onClose: () => void
+}) {
+  const d = topology.devices[device]
+  const used = usedPorts(topology, device)
+  const ports = PORTS[d.type]
+  return (
+    <div
+      className="absolute z-30 max-h-72 w-52 overflow-auto rounded-lg border bg-popover p-1 text-sm shadow-lg"
+      style={{ left: Math.max(8, x + 8), top: Math.max(8, y - 12) }}
+      onMouseLeave={onClose}
+    >
+      <div className="px-2 py-1 text-xs font-semibold text-muted-foreground">{device}: choose a port</div>
+      {ports.map((p) => (
+        <button
+          key={p}
+          disabled={used.has(p)}
+          onClick={() => onPick(p)}
+          className="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <span className="font-mono text-xs">{p}</span>
+          {used.has(p) && <span className="text-[10px]">in use</span>}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function ToolButton({ active, toggle, onClick, icon: Icon, label, tip }: {
   active: boolean
+  toggle?: boolean
   onClick: () => void
-  icon: typeof MonitorIcon
+  icon: typeof CableIcon
   label: string
   tip: string
 }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant={active ? 'default' : 'ghost'} size="sm" className="gap-1.5" onClick={onClick} aria-pressed={active}>
+        <Button
+          variant={active ? (toggle ? 'secondary' : 'default') : 'ghost'}
+          size="sm"
+          className="h-9 flex-col gap-0 px-2 text-[10px]"
+          onClick={onClick}
+          aria-pressed={active}
+        >
           <Icon className="size-4" />
-          <span className="hidden lg:inline">{label}</span>
+          {label}
         </Button>
       </TooltipTrigger>
       <TooltipContent>{tip}</TooltipContent>

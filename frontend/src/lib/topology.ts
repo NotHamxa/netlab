@@ -1,246 +1,251 @@
-// Pure helpers that edit a Topology immutably. The canvas, config panel and YAML view all go through these.
+// Topology helpers (immutable). Port lists mirror backend/app/net/model.py PORTS.
 import YAML from 'yaml'
-import type { Device, DeviceKind, Network, Position, Topology } from './types'
+import type { Device, DeviceType, Link, Position, RouterInterface, Topology } from './types'
 
-export const DEVICE_PREFIX = 'dev:'
-export const NET_PREFIX = 'net:'
-export const NAME_RE = /^[a-z][a-z0-9_-]{0,14}$/
+export const NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,19}$/
 
-export type CanvasKind = DeviceKind | 'switch'
+export const PORTS: Record<DeviceType, string[]> = {
+  pc: ['FastEthernet0'],
+  server: ['FastEthernet0'],
+  router: ['GigabitEthernet0/0', 'GigabitEthernet0/1', 'GigabitEthernet0/2'],
+  switch: [...Array.from({ length: 24 }, (_, i) => `FastEthernet0/${i + 1}`), 'GigabitEthernet0/1', 'GigabitEthernet0/2'],
+}
 
-export const emptyTopology = (): Topology => ({ name: 'topology', networks: {}, nodes: {} })
+export const TYPE_LABEL: Record<DeviceType, string> = { pc: 'PC', server: 'Server', router: 'Router (2911)', switch: 'Switch (2960)' }
+const NAME_PREFIX: Record<DeviceType, string> = { pc: 'PC', server: 'Server', router: 'Router', switch: 'Switch' }
 
+export const shortPort = (p: string) => p.replace('GigabitEthernet', 'Gi').replace('FastEthernet', 'Fa')
+
+export const emptyTopology = (): Topology => ({ name: 'topology', devices: {}, links: [] })
+
+export function newDevice(type: DeviceType, position?: Position): Device {
+  const d: Device = { type, position }
+  if (type === 'pc' || type === 'server') {
+    d.host = { ip: { address: '', mask: '', gateway: '', dns: '' }, services: type === 'server' ? [{ proto: 'tcp', port: 80 }] : [] }
+  }
+  if (type === 'router') {
+    d.router = {
+      interfaces: Object.fromEntries(PORTS.router.map((p) => [p, { ip: '', mask: '', shutdown: true, description: '' }])),
+      routes: [],
+      acls: {},
+    }
+  }
+  if (type === 'switch') {
+    d.switch = {
+      vlans: { '1': 'default' },
+      ports: Object.fromEntries(
+        PORTS.switch.map((p) => [p, { mode: 'access', accessVlan: 1, nativeVlan: 1, allowedVlans: 'all', shutdown: false, description: '' }]),
+      ),
+    }
+  }
+  return d
+}
+
+/** Fill defaults so the UI can rely on every field existing. */
 export function normalize(raw: unknown): Topology {
   const data = (raw && typeof raw === 'object' ? raw : {}) as Partial<Topology>
-  const nodes: Record<string, Device> = {}
-  for (const [name, node] of Object.entries(data.nodes ?? {})) {
-    const n = (node ?? {}) as Partial<Device>
-    nodes[name] = {
-      kind: n.kind ?? 'host',
-      position: n.position,
-      interfaces: n.interfaces ?? [],
-      routes: n.routes ?? [],
-      firewall: n.firewall ?? [],
-      services: n.services ?? [],
-    }
-  }
-  const networks: Record<string, Network> = {}
-  for (const [name, net] of Object.entries(data.networks ?? {})) {
-    const n = (net ?? {}) as Partial<Network>
-    networks[name] = { ...n, kind: n.kind ?? 'switch' }
-  }
-  return { name: data.name ?? 'topology', networks, nodes }
-}
-
-export function fromYaml(text: string): Topology {
-  return normalize(YAML.parse(text))
-}
-
-/** What the backend expects: no empty strings, no empty optional lists. */
-export function toPayload(topo: Topology): Topology {
-  const blank = (v?: string | null) => (v && v.trim() ? v.trim() : null)
-  const nodes: Record<string, Device> = {}
-  for (const [name, n] of Object.entries(topo.nodes)) {
-    nodes[name] = {
-      kind: n.kind,
-      ...(n.position ? { position: roundPos(n.position) } : {}),
-      interfaces: n.interfaces.map((i) => ({ network: i.network, ip: blank(i.ip) })),
-      routes: n.routes.filter((r) => r.to.trim() && r.via.trim()).map((r) => ({ to: r.to.trim(), via: r.via.trim() })),
-      firewall: n.firewall.map((r) => ({
-        chain: r.chain,
-        action: r.action,
-        proto: r.proto,
-        src: blank(r.src),
-        dst: blank(r.dst),
-        dport: r.dport && r.dport > 0 ? r.dport : null,
-      })),
-      services: n.services,
-    }
-  }
-  const networks: Record<string, Network> = {}
-  for (const [name, n] of Object.entries(topo.networks)) {
-    networks[name] = {
-      kind: n.kind,
-      subnet: blank(n.subnet),
-      ...(n.description ? { description: n.description } : {}),
-      ...(n.position ? { position: roundPos(n.position) } : {}),
-    }
-  }
-  return { name: topo.name, networks, nodes }
-}
-
-/** Compact YAML for the YAML tab: drops nulls and empty lists. */
-export function toYaml(topo: Topology): string {
-  const clean = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(clean)
-    if (value && typeof value === 'object') {
-      const out: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(value)) {
-        if (v === null || v === undefined || (Array.isArray(v) && v.length === 0)) continue
-        out[k] = clean(v)
+  const devices: Record<string, Device> = {}
+  for (const [name, dev] of Object.entries(data.devices ?? {})) {
+    const base = newDevice(dev.type, dev.position)
+    if (base.host && dev.host) base.host = { ip: { ...base.host.ip, ...dev.host.ip }, services: dev.host.services ?? base.host.services }
+    if (base.router && dev.router) {
+      base.router = {
+        interfaces: { ...base.router.interfaces, ...Object.fromEntries(Object.entries(dev.router.interfaces ?? {}).map(([k, v]) => [k, { ip: '', mask: '', shutdown: !k.includes('.'), description: '', ...(v as Partial<RouterInterface>) }])) },
+        routes: dev.router.routes ?? [],
+        acls: dev.router.acls ?? {},
       }
-      return out
     }
-    return value
+    if (base.switch && dev.switch) {
+      base.switch = {
+        vlans: { ...base.switch.vlans, ...(dev.switch.vlans ?? {}) },
+        ports: { ...base.switch.ports, ...Object.fromEntries(Object.entries(dev.switch.ports ?? {}).map(([k, v]) => [k, { ...base.switch!.ports[k], ...v }])) },
+      }
+    }
+    devices[name] = base
   }
-  const doc = new YAML.Document(clean(toPayload(topo)))
-  const inline = new Set(['position', 'interfaces', 'routes', 'firewall', 'services'])
+  return { name: data.name ?? 'topology', devices, links: data.links ?? [] }
+}
+
+export const fromYaml = (text: string): Topology => normalize(YAML.parse(text))
+
+/** Compact YAML for the export view: only non-default settings. */
+export function toYaml(topo: Topology): string {
+  const devices: Record<string, unknown> = {}
+  for (const [name, d] of Object.entries(topo.devices)) {
+    const out: Record<string, unknown> = { type: d.type }
+    if (d.position) out.position = { x: Math.round(d.position.x), y: Math.round(d.position.y) }
+    if (d.host) {
+      const ip = Object.fromEntries(Object.entries(d.host.ip).filter(([, v]) => v))
+      const host: Record<string, unknown> = {}
+      if (Object.keys(ip).length) host.ip = ip
+      if (d.host.services.length) host.services = d.host.services
+      if (Object.keys(host).length) out.host = host
+    }
+    if (d.router) {
+      const ifs = Object.fromEntries(
+        Object.entries(d.router.interfaces)
+          .filter(([k, v]) => v.ip || !v.shutdown || v.aclIn || v.aclOut || v.description || k.includes('.'))
+          .map(([k, v]) => [k, Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== null && x !== undefined))]),
+      )
+      const r: Record<string, unknown> = {}
+      if (Object.keys(ifs).length) r.interfaces = ifs
+      if (d.router.routes.length) r.routes = d.router.routes
+      if (Object.keys(d.router.acls).length) r.acls = d.router.acls
+      if (Object.keys(r).length) out.router = r
+    }
+    if (d.switch) {
+      const def = newDevice('switch').switch!.ports['FastEthernet0/1']
+      const ports = Object.fromEntries(
+        Object.entries(d.switch.ports)
+          .map(([k, v]) => [k, Object.fromEntries(Object.entries(v).filter(([f, x]) => x !== (def as Record<string, unknown>)[f]))])
+          .filter(([, v]) => Object.keys(v as object).length),
+      )
+      const s: Record<string, unknown> = {}
+      if (Object.keys(d.switch.vlans).length > 1) s.vlans = d.switch.vlans
+      if (Object.keys(ports).length) s.ports = ports
+      if (Object.keys(s).length) out.switch = s
+    }
+    devices[name] = out
+  }
+  const doc = new YAML.Document({ name: topo.name, devices, links: topo.links })
   YAML.visit(doc, {
     Pair(_, pair) {
       const key = YAML.isScalar(pair.key) ? String(pair.key.value) : ''
-      if (!inline.has(key)) return
-      if (YAML.isMap(pair.value)) pair.value.flow = true
-      if (YAML.isSeq(pair.value)) for (const item of pair.value.items) if (YAML.isMap(item)) item.flow = true
-    },
-  })
-  // a network with only kind/subnet/position also fits on one line
-  YAML.visit(doc, {
-    Pair(_, pair) {
-      const key = YAML.isScalar(pair.key) ? String(pair.key.value) : ''
-      if (key === 'networks' && YAML.isMap(pair.value)) for (const net of pair.value.items) if (YAML.isMap(net.value)) net.value.flow = true
+      if (['position', 'ip', 'a', 'b'].includes(key) && YAML.isMap(pair.value)) pair.value.flow = true
+      if (['services', 'routes', 'links'].includes(key) && YAML.isSeq(pair.value))
+        for (const item of pair.value.items) if (YAML.isMap(item)) item.flow = true
     },
   })
   return doc.toString({ flowCollectionPadding: true, lineWidth: 0 })
 }
 
-const roundPos = (p: Position): Position => ({ x: Math.round(p.x), y: Math.round(p.y) })
-
-export function nextName(topo: Topology, prefix: string): string {
-  const taken = new Set([...Object.keys(topo.nodes), ...Object.keys(topo.networks)])
-  for (let i = 1; ; i++) if (!taken.has(`${prefix}${i}`)) return `${prefix}${i}`
+export function nextName(topo: Topology, type: DeviceType): string {
+  const prefix = NAME_PREFIX[type]
+  for (let i = 0; ; i++) if (!topo.devices[`${prefix}${i}`]) return `${prefix}${i}`
 }
 
-export function addItem(topo: Topology, kind: CanvasKind, position: Position): [Topology, string] {
-  if (kind === 'switch') {
-    const name = nextName(topo, 'lan')
-    return [{ ...topo, networks: { ...topo.networks, [name]: { kind: 'switch', subnet: null, position } } }, NET_PREFIX + name]
-  }
-  const name = nextName(topo, kind === 'router' ? 'r' : 'h')
-  const device: Device = { kind, position, interfaces: [], routes: [], firewall: [], services: [] }
-  return [{ ...topo, nodes: { ...topo.nodes, [name]: device } }, DEVICE_PREFIX + name]
+export function addDevice(topo: Topology, type: DeviceType, position: Position): [Topology, string] {
+  const name = nextName(topo, type)
+  return [{ ...topo, devices: { ...topo.devices, [name]: newDevice(type, position) } }, name]
 }
 
-export const parseId = (id: string): { type: 'device' | 'network'; name: string } =>
-  id.startsWith(NET_PREFIX) ? { type: 'network', name: id.slice(NET_PREFIX.length) } : { type: 'device', name: id.slice(DEVICE_PREFIX.length) }
-
-/** Cable two canvas items together. Returns the new topology or throws a readable error. */
-export function connect(topo: Topology, a: string, b: string): Topology {
-  const A = parseId(a)
-  const B = parseId(b)
-  if (a === b) throw new Error('Pick two different devices.')
-  if (A.type === 'network' && B.type === 'network') {
-    throw new Error('Switch-to-switch cables are not supported yet. Put a router between the LANs.')
-  }
-  if (A.type === 'device' && B.type === 'device') {
-    const shared = topo.nodes[A.name].interfaces.find((i) =>
-      topo.networks[i.network]?.kind === 'link' && topo.nodes[B.name].interfaces.some((j) => j.network === i.network),
-    )
-    if (shared) throw new Error(`${A.name} and ${B.name} are already cabled.`)
-    const link = nextName(topo, 'link')
-    return {
-      ...topo,
-      networks: { ...topo.networks, [link]: { kind: 'link', subnet: null } },
-      nodes: {
-        ...topo.nodes,
-        [A.name]: withInterface(topo.nodes[A.name], link),
-        [B.name]: withInterface(topo.nodes[B.name], link),
-      },
-    }
-  }
-  const device = A.type === 'device' ? A.name : B.name
-  const network = A.type === 'network' ? A.name : B.name
-  if (topo.nodes[device].interfaces.some((i) => i.network === network)) {
-    throw new Error(`${device} is already connected to ${network}.`)
-  }
-  return { ...topo, nodes: { ...topo.nodes, [device]: withInterface(topo.nodes[device], network) } }
-}
-
-const withInterface = (d: Device, network: string): Device => ({ ...d, interfaces: [...d.interfaces, { network, ip: null }] })
-
-export function disconnect(topo: Topology, device: string, network: string): Topology {
-  if (topo.networks[network]?.kind === 'link') return removeNetwork(topo, network)
-  const d = topo.nodes[device]
-  return { ...topo, nodes: { ...topo.nodes, [device]: { ...d, interfaces: d.interfaces.filter((i) => i.network !== network) } } }
-}
-
-export function removeNetwork(topo: Topology, network: string): Topology {
-  const networks = { ...topo.networks }
-  delete networks[network]
-  const nodes = Object.fromEntries(
-    Object.entries(topo.nodes).map(([n, d]) => [n, { ...d, interfaces: d.interfaces.filter((i) => i.network !== network) }]),
-  )
-  return { ...topo, networks, nodes }
-}
-
-export function removeDevice(topo: Topology, device: string): Topology {
-  let next = topo
-  for (const iface of topo.nodes[device]?.interfaces ?? []) {
-    if (topo.networks[iface.network]?.kind === 'link') next = removeNetwork(next, iface.network)
-  }
-  const nodes = { ...next.nodes }
-  delete nodes[device]
-  return { ...next, nodes }
+export function removeDevice(topo: Topology, name: string): Topology {
+  const devices = { ...topo.devices }
+  delete devices[name]
+  return { ...topo, devices, links: topo.links.filter((l) => l.a.device !== name && l.b.device !== name) }
 }
 
 export function renameDevice(topo: Topology, from: string, to: string): Topology {
   if (from === to) return topo
-  if (!NAME_RE.test(to)) throw new Error('Names use lowercase letters, digits, - or _, start with a letter, max 15 chars.')
-  if (topo.nodes[to] || topo.networks[to]) throw new Error(`'${to}' is already used.`)
-  const nodes = Object.fromEntries(Object.entries(topo.nodes).map(([n, d]) => [n === from ? to : n, d]))
-  return { ...topo, nodes }
-}
-
-export function renameNetwork(topo: Topology, from: string, to: string): Topology {
-  if (from === to) return topo
-  if (!NAME_RE.test(to)) throw new Error('Names use lowercase letters, digits, - or _, start with a letter, max 15 chars.')
-  if (topo.nodes[to] || topo.networks[to]) throw new Error(`'${to}' is already used.`)
-  const networks = Object.fromEntries(Object.entries(topo.networks).map(([n, d]) => [n === from ? to : n, d]))
-  const nodes = Object.fromEntries(
-    Object.entries(topo.nodes).map(([n, d]) => [
-      n,
-      { ...d, interfaces: d.interfaces.map((i) => (i.network === from ? { ...i, network: to } : i)) },
-    ]),
-  )
-  return { ...topo, networks, nodes }
+  if (!NAME_RE.test(to)) throw new Error('Names use letters, digits, - or _, start with a letter, max 20 chars.')
+  if (topo.devices[to]) throw new Error(`'${to}' is already used.`)
+  const devices = Object.fromEntries(Object.entries(topo.devices).map(([k, v]) => [k === from ? to : k, v]))
+  const fix = (e: Link['a']) => (e.device === from ? { ...e, device: to } : e)
+  return { ...topo, devices, links: topo.links.map((l) => ({ a: fix(l.a), b: fix(l.b) })) }
 }
 
 export function updateDevice(topo: Topology, name: string, patch: Partial<Device>): Topology {
-  return { ...topo, nodes: { ...topo.nodes, [name]: { ...topo.nodes[name], ...patch } } }
+  return { ...topo, devices: { ...topo.devices, [name]: { ...topo.devices[name], ...patch } } }
 }
 
-export function updateNetwork(topo: Topology, name: string, patch: Partial<Network>): Topology {
-  return { ...topo, networks: { ...topo.networks, [name]: { ...topo.networks[name], ...patch } } }
+export const usedPorts = (topo: Topology, device: string): Set<string> =>
+  new Set(topo.links.flatMap((l) => [l.a, l.b]).filter((e) => e.device === device).map((e) => e.port))
+
+export const freePorts = (topo: Topology, device: string): string[] => {
+  const used = usedPorts(topo, device)
+  return PORTS[topo.devices[device].type].filter((p) => !used.has(p))
 }
 
-/** Devices attached to a network, with their IP on it. */
-export function attached(topo: Topology, network: string): { device: string; ip?: string | null }[] {
-  return Object.entries(topo.nodes).flatMap(([device, d]) =>
-    d.interfaces.filter((i) => i.network === network).map((i) => ({ device, ip: i.ip })),
-  )
+export function connect(topo: Topology, a: { device: string; port: string }, b: { device: string; port: string }): Topology {
+  if (a.device === b.device) throw new Error('A device cannot be cabled to itself.')
+  if (usedPorts(topo, a.device).has(a.port)) throw new Error(`${a.device} ${shortPort(a.port)} is already in use.`)
+  if (usedPorts(topo, b.device).has(b.port)) throw new Error(`${b.device} ${shortPort(b.port)} is already in use.`)
+  return { ...topo, links: [...topo.links, { a, b }] }
 }
 
-/** Canvas edge ids that a packet path (list of device names) runs over. */
-export function pathEdges(topo: Topology, hops: string[]): string[] {
-  const ids: string[] = []
-  for (let k = 0; k + 1 < hops.length; k++) {
-    const a = topo.nodes[hops[k]]
-    const b = topo.nodes[hops[k + 1]]
-    if (!a || !b) continue
-    const shared = a.interfaces.find((i) => b.interfaces.some((j) => j.network === i.network))
-    if (!shared) continue
-    if (topo.networks[shared.network]?.kind === 'link') ids.push(`link:${shared.network}`)
-    else ids.push(`cable:${hops[k]}:${shared.network}`, `cable:${hops[k + 1]}:${shared.network}`)
+export const linkId = (l: Link) => `${l.a.device}|${l.a.port}|${l.b.device}|${l.b.port}`
+
+export function removeLink(topo: Topology, id: string): Topology {
+  return { ...topo, links: topo.links.filter((l) => linkId(l) !== id) }
+}
+
+export function peerOf(topo: Topology, device: string, port: string) {
+  for (const l of topo.links) {
+    if (l.a.device === device && l.a.port === port) return l.b
+    if (l.b.device === device && l.b.port === port) return l.a
   }
-  return ids
+  return null
 }
 
-/** Decoration for the canvas: which devices/cables a packet used, and where it died. */
-export function buildHighlight(topo: Topology, forward: string[], ok: boolean, reply: string[] = []) {
-  const last = reply.length ? reply[reply.length - 1] : forward[forward.length - 1]
-  return {
-    nodes: [...new Set([...forward, ...reply])],
-    edges: [...new Set([...pathEdges(topo, forward), ...pathEdges(topo, reply)])],
-    failNode: ok ? null : last ?? null,
-    ok,
-  }
+/** Port enabled? (router interfaces start shut down; switch ports and NICs start up) */
+export function adminUp(topo: Topology, device: string, port: string): boolean {
+  const d = topo.devices[device]
+  if (!d) return false
+  if (d.type === 'router') return !(d.router?.interfaces[port]?.shutdown ?? true)
+  if (d.type === 'switch') return !(d.switch?.ports[port]?.shutdown ?? false)
+  return true
 }
+
+export const linkUp = (topo: Topology, l: Link) => adminUp(topo, l.a.device, l.a.port) && adminUp(topo, l.b.device, l.b.port)
+
+/** Addresses shown under a device on the canvas. */
+export function deviceAddresses(d: Device): string[] {
+  if (d.host) return d.host.ip.address ? [`${d.host.ip.address}${maskSuffix(d.host.ip.mask)}`] : []
+  if (d.router)
+    return Object.entries(d.router.interfaces)
+      .filter(([, i]) => i.ip)
+      .map(([k, i]) => `${shortPort(k)} ${i.ip}${maskSuffix(i.mask)}`)
+  return []
+}
+
+export function maskSuffix(mask: string): string {
+  const parts = mask.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((p) => Number.isNaN(p))) return ''
+  const bits = parts.map((p) => p.toString(2).padStart(8, '0')).join('')
+  return /^1*0*$/.test(bits) ? `/${bits.indexOf('0') === -1 ? 32 : bits.indexOf('0')}` : ''
+}
+
+/** Packet Tracer fills in the classful mask when you leave the IP field. */
+export function classfulMask(ip: string): string {
+  const first = Number(ip.split('.')[0])
+  if (Number.isNaN(first)) return ''
+  if (first < 128) return '255.0.0.0'
+  if (first < 192) return '255.255.0.0'
+  if (first < 224) return '255.255.255.0'
+  return ''
+}
+
+/** Canvas highlight for a list of devices a packet visited (switches included). */
+export function buildHighlight(topo: Topology, path: string[], ok: boolean) {
+  const edges: string[] = []
+  for (let i = 0; i + 1 < path.length; i++) {
+    const link = topo.links.find(
+      (l) => (l.a.device === path[i] && l.b.device === path[i + 1]) || (l.b.device === path[i] && l.a.device === path[i + 1]),
+    )
+    if (link) edges.push(linkId(link))
+  }
+  return { nodes: [...new Set(path)], edges, failNode: ok ? null : (path[path.length - 1] ?? null), ok }
+}
+
+export function bootBanner(_name: string, type: DeviceType): string {
+  if (type === 'router')
+    return `System Bootstrap, Version 15.1(4)M4, RELEASE SOFTWARE (fc1)
+Cisco CISCO2911/K9 (revision 1.0) with 491520K/32768K bytes of memory.
+3 Gigabit Ethernet interfaces
+NETLAB simulated IOS: type ? for help, 'enable' to start.
+
+Press RETURN to get started!
+`
+  if (type === 'switch')
+    return `Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M), Version 15.0(2)SE4
+24 FastEthernet interfaces, 2 Gigabit Ethernet interfaces
+NETLAB simulated IOS: type ? for help, 'enable' to start.
+
+Press RETURN to get started!
+`
+  return `Packet Tracer PC Command Line 1.0 (NETLAB)
+Type 'help' for the list of commands.
+`
+}
+
+export const initialPrompt = (name: string, type: DeviceType) => (type === 'pc' || type === 'server' ? 'C:\\>' : `${name}>`)

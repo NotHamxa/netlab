@@ -1,13 +1,14 @@
 import { CheckCircle2Icon, CircleDashedIcon, Loader2Icon, XCircleIcon } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { Badge } from '@/components/ui/badge'
 import type { Difficulty, GradeStatus } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 export function Markdown({ children, className }: { children: string; className?: string }) {
   return (
-    <div className={cn('prose prose-sm max-w-none prose-headings:font-semibold prose-code:before:content-none prose-code:after:content-none prose-code:rounded prose-code:bg-muted prose-code:px-1', className)}>
-      <ReactMarkdown>{children}</ReactMarkdown>
+    <div className={cn('prose prose-sm max-w-none prose-headings:font-semibold prose-code:before:content-none prose-code:after:content-none prose-code:rounded prose-code:bg-muted prose-code:px-1 prose-pre:bg-zinc-900 prose-pre:text-zinc-100 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-zinc-100 prose-table:text-xs prose-th:px-1.5 prose-td:px-1.5', className)}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{children}</ReactMarkdown>
     </div>
   )
 }

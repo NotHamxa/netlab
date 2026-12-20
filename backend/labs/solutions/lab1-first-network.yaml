@@ -1,0 +1,22 @@
+# Reference solution: extra cables, PC IP settings, then CLI commands typed on each device.
+links:
+  - [PC1, FastEthernet0, S1, FastEthernet0/1]
+  - [PC2, FastEthernet0, S1, FastEthernet0/2]
+  - [R1, GigabitEthernet0/0, S1, GigabitEthernet0/1]
+  - [R1, GigabitEthernet0/1, S2, GigabitEthernet0/1]
+  - [PC3, FastEthernet0, S2, FastEthernet0/1]
+hosts:
+  PC1: [10.0.1.10, 255.255.255.0, 10.0.1.1]
+  PC2: [10.0.1.11, 255.255.255.0, 10.0.1.1]
+  PC3: [10.0.2.10, 255.255.255.0, 10.0.2.1]
+cli:
+  R1: |
+    enable
+    conf t
+    int g0/0
+    ip address 10.0.1.1 255.255.255.0
+    no shut
+    int g0/1
+    ip address 10.0.2.1 255.255.255.0
+    no shut
+    end
