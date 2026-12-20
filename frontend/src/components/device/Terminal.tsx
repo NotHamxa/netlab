@@ -19,7 +19,9 @@ export function Terminal({ device }: { device: string }) {
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
   })
-  useEffect(() => inputRef.current?.focus(), [device])
+  useEffect(() => {
+    inputRef.current?.focus()
+  }, [device])
 
   const submit = async () => {
     const line = input
@@ -39,11 +41,14 @@ export function Terminal({ device }: { device: string }) {
     setBusy(true)
     force((n) => n + 1)
     try {
-      const res = await api.console({ sessionId: ctx.sessionId, topology: ctx.getTopology(), device, line, state: term.state })
+      const res = await ctx.inTurn(async () => {
+        const r = await api.console({ sessionId: ctx.sessionId, topology: ctx.getTopology(), device, line, state: term.state })
+        if (r.topology) ctx.setTopology(normalize(r.topology))
+        return r
+      })
       term.state = res.state
       term.prompt = res.prompt
       if (res.output) term.lines.push({ text: res.output, kind: 'out' })
-      if (res.topology) ctx.setTopology(normalize(res.topology))
       if (res.renamed && res.renamed !== device) {
         ctx.renameTerminal(device, res.renamed)
         ctx.onRenamed(device, res.renamed)
@@ -78,6 +83,23 @@ export function Terminal({ device }: { device: string }) {
         setHistPos(pos)
         setInput(term.history[pos])
       }
+    } else if (e.key === 'Tab') {
+      e.preventDefault()
+      if (isHost || !input.trim()) return
+      api
+        .complete({ topology: ctx.getTopology(), device, line: input, state: term.state })
+        .then((r) => setInput((now) => (now === input ? r.line : now)))
+        .catch(() => {})
+    } else if (e.key === '?' && !isHost) {
+      // like IOS: help appears at once and the line stays as you typed it
+      e.preventDefault()
+      const line = input
+      term.lines.push({ text: `${term.prompt}${line}?`, kind: 'cmd' })
+      api
+        .console({ sessionId: ctx.sessionId, topology: ctx.getTopology(), device, line: `${line}?`, state: term.state })
+        .then((r) => term.lines.push({ text: r.output, kind: 'out' }))
+        .catch((err: Error) => toast.error(err.message))
+        .finally(() => force((n) => n + 1))
     } else if (e.key === 'l' && e.ctrlKey) {
       e.preventDefault()
       term.lines = [{ text: bootBanner(device, isHost ? 'pc' : 'router').split('\n')[0], kind: 'out' }]

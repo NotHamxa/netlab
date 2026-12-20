@@ -6,29 +6,32 @@ difficulty: easy
 description: |
   Two offices, each with its own switch, are joined by router **R1**.
 
-  **1. Cable it** (Cable tool, pick the ports)
+  **1. Connect the cables**
   - PC1 and PC2 to switch **S1**, PC3 to switch **S2**
-  - R1 **GigabitEthernet0/0** to S1, R1 **GigabitEthernet0/1** to S2
+  - R1 **Gi0/0** to S1, R1 **Gi0/1** to S2
 
-  **2. Address the PCs** (click a PC > *Desktop* > *IP Configuration*)
-  - LAN 1 is `10.0.1.0/24`: PC1 `10.0.1.10`, PC2 `10.0.1.11`, gateway `10.0.1.1`
-  - LAN 2 is `10.0.2.0/24`: PC3 `10.0.2.10`, gateway `10.0.2.1`
+  **2. Address the PCs** (click a PC, then *IP Configuration*)
 
-  **3. Configure R1 in its CLI**
-  ```
-  enable
-  configure terminal
-  interface g0/0
-   ip address 10.0.1.1 255.255.255.0
-   no shutdown
-  interface g0/1
-   ip address 10.0.2.1 255.255.255.0
-   no shutdown
-  end
-  ```
-  Router interfaces start **shut down**; the link lights turn green after `no shutdown`.
+  | PC | IP address | Gateway |
+  |---|---|---|
+  | PC1 | `10.0.1.10/24` | `10.0.1.1` |
+  | PC2 | `10.0.1.11/24` | `10.0.1.1` |
+  | PC3 | `10.0.2.10/24` | `10.0.2.1` |
 
-  **4. Test** from PC1's *Command Prompt*: `ping 10.0.2.10`. The first reply may time out while R1 runs ARP, exactly like real equipment.
+  **3. Configure R1**
+
+  | Interface | IP address |
+  |---|---|
+  | Gi0/0 | `10.0.1.1/24` |
+  | Gi0/1 | `10.0.2.1/24` |
+
+  Use the CLI or the Config tab. Router interfaces start switched off, so turn them on too:
+  the link lights go green when both ends are up.
+
+  **4. Test it**
+
+  Open PC1's *Command Prompt* and ping PC3. The first reply may time out while R1 looks up
+  MAC addresses (ARP), exactly like real equipment.
 requirements:
   devices: { PC1: pc, PC2: pc, PC3: pc, S1: switch, S2: switch, R1: router }
   maxDevices: 8

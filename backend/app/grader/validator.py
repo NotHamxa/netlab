@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import ValidationError
 
 from app.net.addr import mask_to_prefix, network_of, parse_ip, short_iface
+from app.net.engine import Network
 from app.net.model import Topology
 
 if TYPE_CHECKING:
@@ -57,6 +58,8 @@ def validate(topo: Topology, assignment: Assignment | None = None) -> list[Issue
             err("port-reused", f"{d} {short_iface(p)} has {n} cables plugged in", f"devices.{d}")
     cabled = {d for d, _ in used}
 
+    net = Network(topo)
+
     # --- per device ----------------------------------------------------------------
     owners: dict[str, list[str]] = {}
     for name, dev in topo.devices.items():
@@ -64,7 +67,10 @@ def validate(topo: Topology, assignment: Assignment | None = None) -> list[Issue
         if name not in cabled:
             warn("not-connected", f"{name} is not connected to anything yet", path)
         if dev.type in ("pc", "server"):
-            ip = dev.host.ip
+            ip = net.host_ip(name)
+            if name in net.dhcp_errors:
+                warn("dhcp-failed", f"{name}: {net.dhcp_errors[name]}", path)
+                continue
             if not ip.address:
                 warn("no-ip", f"{name} has no IP address (Desktop > IP Configuration)", path)
                 continue
@@ -74,14 +80,14 @@ def validate(topo: Topology, assignment: Assignment | None = None) -> list[Issue
             if mask_to_prefix(ip.mask) is None:
                 warn("bad-mask", f"{name}: '{ip.mask or '(empty)'}' is not a valid subnet mask", path)
                 continue
-            net = network_of(ip.address, ip.mask)
-            if net.prefixlen < 31 and ip.address in (str(net.network_address), str(net.broadcast_address)):
-                warn("reserved-ip", f"{name}: {ip.address} is the {'network' if ip.address == str(net.network_address) else 'broadcast'} address of {net}", path)
+            lan = network_of(ip.address, ip.mask)
+            if lan.prefixlen < 31 and ip.address in (str(lan.network_address), str(lan.broadcast_address)):
+                warn("reserved-ip", f"{name}: {ip.address} is the {'network' if ip.address == str(lan.network_address) else 'broadcast'} address of {lan}", path)
             gw = parse_ip(ip.gateway) if ip.gateway else None
             if ip.gateway and gw is None:
                 warn("bad-gateway", f"{name}: '{ip.gateway}' is not a valid gateway address", path)
-            elif gw is not None and gw not in net:
-                warn("gateway-outside", f"{name}: gateway {gw} is not inside {net}", path)
+            elif gw is not None and gw not in lan:
+                warn("gateway-outside", f"{name}: gateway {gw} is not inside {lan}", path)
             owners.setdefault(ip.address, []).append(name)
         elif dev.type == "router":
             cfg = dev.router

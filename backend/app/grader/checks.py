@@ -6,6 +6,7 @@ from __future__ import annotations
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 
 from app.assignment import AclCheck, Check, InterfaceCheck, PathCheck, PingCheck, RouteCheck, TcpCheck, VlanCheck
+from app.net import ospf
 from app.net.addr import mask_to_prefix, normalize_iface, parse_ip, short_iface
 from app.net.engine import Network, resolve_target
 
@@ -113,6 +114,9 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
 
     if isinstance(check, RouteCheck):
         dev = _device(net, check.device, "router")
+        if check.protocol == "ospf" and dev.router.ospf is None:
+            result["message"] = f"OSPF is not running on {check.device}"
+            return False
         want = IPv4Network("0.0.0.0/0") if check.destination == "default" else IPv4Network(check.destination, strict=False)
         via = _target(net, check.via) if check.via else None
         # like a real lookup: any usable route that covers the destination counts (longest prefix wins),
@@ -128,6 +132,12 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
                 result["diagnosis"] = "the next hop is not reachable on an up interface (check the cable, IP and 'no shutdown')"
             else:
                 result["message"] = f"{check.device} has no route to {want}"
+                if check.protocol == "ospf":
+                    result["diagnosis"] = ospf.explain(net, check.device) or None
+            return False
+        learned = "ospf" if rows[0]["code"].startswith("O") else "static" if rows[0]["code"] == "S" else "connected"
+        if check.protocol and learned != check.protocol:
+            result["message"] = f"{check.device} reaches {want} with a {learned} route, the lab asks for {'an OSPF' if check.protocol == 'ospf' else 'a static'} route"
             return False
         if via is not None and not any(r["via"] == via for r in rows):
             result["message"] = f"{check.device} routes {want} via {rows[0]['via'] or 'a connected interface'}, expected via {via}"
@@ -148,7 +158,14 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
             phys = port.split(".")[0]
             up = net.link_up(check.device, phys) and not cfg.shutdown
         elif dev.type in ("pc", "server"):
-            ip_s, mask_s = dev.host.ip.address, dev.host.ip.mask
+            if check.method and dev.host.ip.dhcp != (check.method == "dhcp"):
+                result["message"] = f"{check.device} uses {'DHCP' if dev.host.ip.dhcp else 'a static address'}, the lab asks for {'DHCP' if check.method == 'dhcp' else 'a static address'}"
+                return False
+            if dev.host.ip.dhcp and check.device not in net.leases:
+                result["message"] = f"{check.device} did not get an address from DHCP"
+                result["diagnosis"] = net.dhcp_errors.get(check.device)
+                return False
+            ip_s, mask_s = net.host_ip(check.device).address, net.host_ip(check.device).mask
             up = net.link_up(check.device, dev.ports[0])
         else:
             raise ValueError("switch ports have no IP address")
@@ -163,6 +180,9 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
             return False
         if check.subnet and have.network != IPv4Network(check.subnet, strict=False):
             result["message"] = f"{check.device} {short_iface(port)} is {have}, expected an address in {check.subnet}"
+            return False
+        if check.first and have.ip < IPv4Address(check.first):
+            result["message"] = f"{check.device} got {have.ip}, but addresses below {check.first} should be reserved"
             return False
         if check.up and not up:
             result["message"] = f"{check.device} {short_iface(port)} is {have} but the link is down"
@@ -202,22 +222,29 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
 
     if isinstance(check, AclCheck):
         dev = _device(net, check.device, "router")
-        port = _norm_port(check.port)
-        cfg = dev.router.interfaces.get(port)
-        if cfg is None:
-            raise ValueError(f"{check.device} has no interface {short_iface(port)}")
-        name = cfg.acl_in if check.direction == "in" else cfg.acl_out
-        if not name:
-            result["message"] = f"no ACL is applied {check.direction} on {check.device} {short_iface(port)}"
+        wanted = _norm_port(check.port) if check.port else None
+        if wanted and wanted not in dev.router.interfaces:
+            raise ValueError(f"{check.device} has no interface {short_iface(wanted)}")
+        applied = [(p, way, name) for p, cfg in dev.router.interfaces.items() for way, name in (("in", cfg.acl_in), ("out", cfg.acl_out))
+                   if name and wanted in (None, p) and check.direction in (None, way)]
+        result["output"] = "\n".join(f"{short_iface(p)} {way}: ACL {name}" for p, way, name in applied)
+        if not applied:
+            where = f"{check.direction + ' ' if check.direction else ''}on {check.device}{' ' + short_iface(wanted) if wanted else ''}"
+            result["message"] = f"no ACL is applied {where}"
+            if dev.router.acls:
+                result["diagnosis"] = f"ACL {next(iter(dev.router.acls))} exists but does nothing until an interface uses it ('ip access-group ... in' or 'out')"
             return False
-        acl = dev.router.acls.get(name)
-        if acl is None:
-            result["message"] = f"ACL {name} is applied on {short_iface(port)} but it is not defined"
+        defined = [(p, way, name) for p, way, name in applied if name in dev.router.acls]
+        if not defined:
+            result["message"] = f"ACL {applied[0][2]} is applied on {short_iface(applied[0][0])} but it is not defined"
             return False
-        if check.kind and acl.kind != check.kind:
-            result["message"] = f"ACL {name} is {acl.kind}, the lab asks for an {check.kind} ACL"
+        right = [x for x in defined if not check.kind or dev.router.acls[x[2]].kind == check.kind]
+        if not right:
+            name = defined[0][2]
+            result["message"] = f"ACL {name} is {dev.router.acls[name].kind}, the lab asks for {'an extended' if check.kind == 'extended' else 'a standard'} ACL"
             return False
-        result["message"] = f"{acl.kind} ACL {name} is applied {check.direction} on {check.device} {short_iface(port)}"
+        port, way, name = right[0]
+        result["message"] = f"{dev.router.acls[name].kind} ACL {name} is applied {way} on {check.device} {short_iface(port)}"
         return True
 
     raise ValueError(f"unsupported check type '{check.type}'")

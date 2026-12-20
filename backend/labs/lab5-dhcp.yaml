@@ -1,0 +1,59 @@
+id: lab5-dhcp
+order: 5
+title: "Lab 5: Hand out addresses with DHCP"
+summary: Turn the router into a DHCP server for two LANs so nobody has to type IP addresses into PCs.
+difficulty: medium
+description: |
+  Two LANs meet at router **R1**. The cables and R1's interfaces are ready, but the PCs have no
+  addresses. Instead of typing them in, let **R1** hand them out.
+
+  | LAN | Subnet | Gateway (R1) | Keep free for servers |
+  |---|---|---|---|
+  | Staff (PC1, PC2) | 192.168.10.0/24 | `192.168.10.1` | `.1` to `.10` |
+  | Guests (PC3) | 192.168.20.0/24 | `192.168.20.1` | `.1` to `.10` |
+
+  **Tasks**
+  1. On R1, **exclude** the reserved addresses of both LANs.
+  2. Create one **DHCP pool** per LAN, with its network and default router.
+  3. Set every PC to **DHCP** (click the PC, then *IP Configuration*).
+
+  **Check it**
+  - `ipconfig` on a PC shows the address it received
+  - `show ip dhcp binding` on R1 lists the leases
+  - PC1 can ping PC3
+requirements:
+  devices: { PC1: pc, PC2: pc, PC3: pc, S1: switch, S2: switch, R1: router }
+  maxDevices: 8
+starterTopology: |
+  name: lab5
+  devices:
+    PC1: { type: pc, position: { x: 0, y: 0 } }
+    PC2: { type: pc, position: { x: 0, y: 240 } }
+    S1: { type: switch, position: { x: 240, y: 120 } }
+    R1:
+      type: router
+      position: { x: 500, y: 120 }
+      router:
+        interfaces:
+          GigabitEthernet0/0: { ip: 192.168.10.1, mask: 255.255.255.0, shutdown: false }
+          GigabitEthernet0/1: { ip: 192.168.20.1, mask: 255.255.255.0, shutdown: false }
+    S2: { type: switch, position: { x: 760, y: 120 } }
+    PC3: { type: pc, position: { x: 1000, y: 120 } }
+  links:
+    - { a: { device: PC1, port: FastEthernet0 }, b: { device: S1, port: FastEthernet0/1 } }
+    - { a: { device: PC2, port: FastEthernet0 }, b: { device: S1, port: FastEthernet0/2 } }
+    - { a: { device: S1, port: GigabitEthernet0/1 }, b: { device: R1, port: GigabitEthernet0/0 } }
+    - { a: { device: R1, port: GigabitEthernet0/1 }, b: { device: S2, port: GigabitEthernet0/1 } }
+    - { a: { device: S2, port: FastEthernet0/1 }, b: { device: PC3, port: FastEthernet0 } }
+checks:
+  - { id: pc1-lease, type: interface, title: "PC1 gets an address in 192.168.10.0/24 from DHCP", device: PC1, port: Fa0, subnet: 192.168.10.0/24, method: dhcp, points: 10,
+      hint: "The pool's network must be the subnet of the R1 interface that PC1 is connected to." }
+  - { id: pc2-lease, type: interface, title: "PC2 gets an address in 192.168.10.0/24 from DHCP", device: PC2, port: Fa0, subnet: 192.168.10.0/24, method: dhcp, points: 5 }
+  - { id: pc3-lease, type: interface, title: "PC3 gets an address in 192.168.20.0/24 from DHCP", device: PC3, port: Fa0, subnet: 192.168.20.0/24, method: dhcp, points: 10,
+      hint: "Each LAN needs its own pool." }
+  - { id: reserved-10, type: interface, title: "Addresses .1 to .10 stay free in the staff LAN", device: PC1, port: Fa0, first: 192.168.10.11, method: dhcp, points: 5,
+      hint: "Exclude a range of addresses in global configuration mode, outside the pool." }
+  - { id: reserved-20, type: interface, title: "Addresses .1 to .10 stay free in the guest LAN", device: PC3, port: Fa0, first: 192.168.20.11, method: dhcp, points: 5 }
+  - { id: same-lan, type: ping, title: "PC1 can ping PC2", from: PC1, to: PC2, points: 5 }
+  - { id: across, type: ping, title: "PC1 can ping PC3 (through R1)", from: PC1, to: PC3, points: 10,
+      hint: "The PCs also have to learn their default gateway from DHCP." }

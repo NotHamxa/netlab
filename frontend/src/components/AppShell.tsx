@@ -77,7 +77,7 @@ export function AppShell({ children, fullHeight }: { children: ReactNode; fullHe
         </Link>
         <nav className="flex items-center gap-1">
           <NavLink to="/" end className={nav}>
-            Labs
+            Workspace
           </NavLink>
           <NavLink to="/instructor" className={nav}>
             Instructor

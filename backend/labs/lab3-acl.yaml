@@ -7,21 +7,22 @@ description: |
   Everything is already cabled, addressed and routed through router **FW**.
   Server **SRV** (`10.0.3.10`) runs a web server (tcp/80) and SSH (tcp/22).
 
-  **Policy**
-  - Everyone may browse the web server (tcp/80).
-  - Only the **admin LAN** `10.0.2.0/24` may SSH (tcp/22) to the server.
+  **The policy**
+  - Everyone may open the web server.
+  - Only the **admin LAN** `10.0.2.0/24` may use SSH on the server.
   - The office LAN `10.0.1.0/24` must still be able to **ping** the server.
 
-  **Task:** on FW, write an **extended** ACL and apply it to the right interface and direction.
-  ```
-  access-list 110 deny tcp 10.0.1.0 0.0.0.255 host 10.0.3.10 eq 22
-  access-list 110 permit ip any any
-  interface g0/0
-   ip access-group 110 in
-  ```
-  (That is one valid answer; think about why the last `permit` is needed: every ACL ends with an
-  invisible `deny any`.) Use `show access-lists` to watch the match counters grow while you test
-  with the PCs' Command Prompt, and Simulation mode to see where packets are dropped.
+  **Your task:** on FW, write an **extended** ACL that enforces this, and apply it to an interface.
+  More than one interface and direction can work.
+
+  **Things to remember**
+  - Rules are checked from top to bottom and the first match wins.
+  - Every ACL ends with an invisible `deny any`.
+
+  **Test it from PC1 and ADMIN**
+  - *Web Browser*: open `http://10.0.3.10`
+  - *Command Prompt*: `ssh -l admin 10.0.3.10` and `ping 10.0.3.10`
+  - On FW, `show access-lists` counts how often each rule matched
 requirements:
   devices: { PC1: pc, ADMIN: pc, SRV: server, FW: router, S1: switch }
 starterTopology: |
@@ -58,13 +59,13 @@ starterTopology: |
     - { a: { device: FW, port: GigabitEthernet0/2 }, b: { device: S1, port: GigabitEthernet0/1 } }
     - { a: { device: S1, port: FastEthernet0/1 }, b: { device: SRV, port: FastEthernet0 } }
 checks:
-  - { id: acl-applied, type: acl, title: "An extended ACL is applied on FW", device: FW, port: Gi0/0, direction: in, kind: extended, points: 5,
-      hint: "Apply it inbound on the interface facing the office LAN (Gi0/0), close to the source, as Cisco recommends for extended ACLs." }
+  - { id: acl-applied, type: acl, title: "An extended ACL is applied on FW", device: FW, kind: extended, points: 5,
+      hint: "Writing the ACL is not enough: an interface has to use it ('ip access-group')." }
   - { id: web-office, type: tcp, title: "Office can open the web server", from: PC1, to: SRV, port: 80, points: 10 }
   - { id: web-admin, type: tcp, title: "Admins can open the web server", from: ADMIN, to: SRV, port: 80, points: 5 }
   - { id: ssh-admin, type: tcp, title: "Admins can SSH into the server", from: ADMIN, to: SRV, port: 22, points: 10,
       hint: "Your ACL is too broad: it also blocks the admin LAN." }
   - { id: ssh-office, type: tcp, title: "Office can NOT SSH into the server", from: PC1, to: SRV, port: 22, expect: fail, points: 10,
-      hint: "Deny tcp from 10.0.1.0 0.0.0.255 to host 10.0.3.10 eq 22." }
+      hint: "Which rule matches SSH (tcp/22) packets coming from the office LAN? The first match decides." }
   - { id: ping-office, type: ping, title: "Office can still ping the server", from: PC1, to: SRV, points: 10,
-      hint: "Did you forget 'permit ip any any'? Every ACL ends with an implicit deny." }
+      hint: "Ping is ICMP, not TCP. Which of your rules lets it through?" }

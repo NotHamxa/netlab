@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,7 +23,7 @@ from app.grader.checks import forward_path
 from app.grader.engine import grade
 from app.grader.validator import parse_topology, validate
 from app.net import ios, pc, session
-from app.net.engine import resolve_target
+from app.net.engine import Network, resolve_target
 from app.net.model import PORTS, CamelModel
 
 LABS_DIR = Path(__file__).resolve().parents[1] / "labs"
@@ -43,9 +44,31 @@ def refresh_labs() -> None:
         _labs_stamp = stamp
 
 
+def recover() -> None:
+    """After a crash or restart: no submission can still be running, and its containers are leftovers."""
+    with Session(engine) as db:
+        for sub in db.exec(select(Submission).where(Submission.status.in_(["queued", "running"]))).all():
+            sub.status = "error"
+            sub.report = json.dumps({"logs": ["error: the server restarted while this was being graded, please submit again"]})
+            sub.finished_at = utcnow()
+            db.add(sub)
+        db.commit()
+    if os.environ.get("NETLAB_SKIP_DOCKER_CLEANUP"):
+        return
+
+    def clean() -> None:
+        from app.grader.docker_runner import cleanup_stale, docker_status
+
+        if docker_status()[0]:
+            cleanup_stale()
+
+    threading.Thread(target=clean, daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    recover()
     refresh_labs()
     yield
 
@@ -131,9 +154,11 @@ def lab_detail(lab_id: str):
 @app.post("/api/validate")
 def validate_topology(body: ValidateBody):
     topo, issues = parse_topology(body.topology)
+    leases = {}
     if topo:
         issues += validate(topo, get_lab(body.lab_id) if body.lab_id else None)
-    return {"ok": topo is not None and not any(i.level == "error" for i in issues), "issues": [i.to_dict() for i in issues]}
+        leases = {d: lease.model_dump(by_alias=True) for d, lease in Network(topo).leases.items()}
+    return {"leases": leases, "ok": topo is not None and not any(i.level == "error" for i in issues), "issues": [i.to_dict() for i in issues]}
 
 
 @app.post("/api/console")
@@ -150,6 +175,17 @@ def console(body: ConsoleBody):
     result = ios.run(topo, body.device, body.line, body.state, factory)
     return {"output": result["output"], "prompt": result["prompt"], "state": result["state"],
             "topology": topo.dump() if result["changed"] else None, "renamed": result["renamed"]}
+
+
+@app.post("/api/complete")
+def complete(body: ConsoleBody):
+    """Tab in the CLI: finish the last word when only one keyword fits."""
+    topo = load_topology(body.topology)
+    if body.device not in topo.devices:
+        raise HTTPException(404, f"no device '{body.device}'")
+    if topo.devices[body.device].type in ("pc", "server"):
+        return {"line": body.line}
+    return {"line": ios.complete(topo, body.device, body.line, body.state)}
 
 
 @app.post("/api/pdu")

@@ -1,6 +1,6 @@
 // Topology helpers (immutable). Port lists mirror backend/app/net/model.py PORTS.
 import YAML from 'yaml'
-import type { Device, DeviceType, Link, Position, RouterInterface, Topology } from './types'
+import type { Device, DeviceType, HostIp, Link, Position, RouterInterface, Topology } from './types'
 
 export const NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,19}$/
 
@@ -21,13 +21,15 @@ export const emptyTopology = (): Topology => ({ name: 'topology', devices: {}, l
 export function newDevice(type: DeviceType, position?: Position): Device {
   const d: Device = { type, position }
   if (type === 'pc' || type === 'server') {
-    d.host = { ip: { address: '', mask: '', gateway: '', dns: '' }, services: type === 'server' ? [{ proto: 'tcp', port: 80 }] : [] }
+    d.host = { ip: { address: '', mask: '', gateway: '', dns: '', dhcp: false }, services: type === 'server' ? [{ proto: 'tcp', port: 80 }] : [] }
   }
   if (type === 'router') {
     d.router = {
       interfaces: Object.fromEntries(PORTS.router.map((p) => [p, { ip: '', mask: '', shutdown: true, description: '' }])),
       routes: [],
       acls: {},
+      dhcpPools: {},
+      dhcpExcluded: [],
     }
   }
   if (type === 'switch') {
@@ -53,6 +55,9 @@ export function normalize(raw: unknown): Topology {
         interfaces: { ...base.router.interfaces, ...Object.fromEntries(Object.entries(dev.router.interfaces ?? {}).map(([k, v]) => [k, { ip: '', mask: '', shutdown: !k.includes('.'), description: '', ...(v as Partial<RouterInterface>) }])) },
         routes: dev.router.routes ?? [],
         acls: dev.router.acls ?? {},
+        dhcpPools: dev.router.dhcpPools ?? {},
+        dhcpExcluded: dev.router.dhcpExcluded ?? [],
+        ospf: dev.router.ospf ?? null,
       }
     }
     if (base.switch && dev.switch) {
@@ -84,13 +89,16 @@ export function toYaml(topo: Topology): string {
     if (d.router) {
       const ifs = Object.fromEntries(
         Object.entries(d.router.interfaces)
-          .filter(([k, v]) => v.ip || !v.shutdown || v.aclIn || v.aclOut || v.description || k.includes('.'))
+          .filter(([k, v]) => v.ip || !v.shutdown || v.aclIn || v.aclOut || v.helper || v.ospfCost || v.description || k.includes('.'))
           .map(([k, v]) => [k, Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== null && x !== undefined))]),
       )
       const r: Record<string, unknown> = {}
       if (Object.keys(ifs).length) r.interfaces = ifs
       if (d.router.routes.length) r.routes = d.router.routes
       if (Object.keys(d.router.acls).length) r.acls = d.router.acls
+      if (Object.keys(d.router.dhcpPools).length) r.dhcpPools = d.router.dhcpPools
+      if (d.router.dhcpExcluded.length) r.dhcpExcluded = d.router.dhcpExcluded
+      if (d.router.ospf) r.ospf = d.router.ospf
       if (Object.keys(r).length) out.router = r
     }
     if (d.switch) {
@@ -156,6 +164,18 @@ export const freePorts = (topo: Topology, device: string): string[] => {
   return PORTS[topo.devices[device].type].filter((p) => !used.has(p))
 }
 
+/** Ports for an automatic cable: switches use Gigabit ports towards routers and switches, Fast Ethernet towards PCs. */
+export function autoPorts(topo: Topology, a: string, b: string): [string, string] {
+  const pick = (device: string, other: string) => {
+    const free = freePorts(topo, device)
+    if (!free.length) throw new Error(`${device} has no free port left.`)
+    const uplink = ['router', 'switch'].includes(topo.devices[other].type)
+    if (topo.devices[device].type !== 'switch') return free[0]
+    return free.find((p) => p.startsWith(uplink ? 'Gigabit' : 'Fast')) ?? free[0]
+  }
+  return [pick(a, b), pick(b, a)]
+}
+
 export function connect(topo: Topology, a: { device: string; port: string }, b: { device: string; port: string }): Topology {
   if (a.device === b.device) throw new Error('A device cannot be cabled to itself.')
   if (usedPorts(topo, a.device).has(a.port)) throw new Error(`${a.device} ${shortPort(a.port)} is already in use.`)
@@ -189,8 +209,11 @@ export function adminUp(topo: Topology, device: string, port: string): boolean {
 export const linkUp = (topo: Topology, l: Link) => adminUp(topo, l.a.device, l.a.port) && adminUp(topo, l.b.device, l.b.port)
 
 /** Addresses shown under a device on the canvas. */
-export function deviceAddresses(d: Device): string[] {
-  if (d.host) return d.host.ip.address ? [`${d.host.ip.address}${maskSuffix(d.host.ip.mask)}`] : []
+export function deviceAddresses(d: Device, lease?: HostIp): string[] {
+  if (d.host) {
+    const ip = d.host.ip.dhcp ? lease : d.host.ip
+    return ip?.address ? [`${ip.address}${maskSuffix(ip.mask)}`] : []
+  }
   if (d.router)
     return Object.entries(d.router.interfaces)
       .filter(([, i]) => i.ip)
@@ -203,16 +226,6 @@ export function maskSuffix(mask: string): string {
   if (parts.length !== 4 || parts.some((p) => Number.isNaN(p))) return ''
   const bits = parts.map((p) => p.toString(2).padStart(8, '0')).join('')
   return /^1*0*$/.test(bits) ? `/${bits.indexOf('0') === -1 ? 32 : bits.indexOf('0')}` : ''
-}
-
-/** Packet Tracer fills in the classful mask when you leave the IP field. */
-export function classfulMask(ip: string): string {
-  const first = Number(ip.split('.')[0])
-  if (Number.isNaN(first)) return ''
-  if (first < 128) return '255.0.0.0'
-  if (first < 192) return '255.255.0.0'
-  if (first < 224) return '255.255.255.0'
-  return ''
 }
 
 /** Canvas highlight for a list of devices a packet visited (switches included). */

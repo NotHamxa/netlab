@@ -16,9 +16,13 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Address, IPv4Network
 
+from functools import cached_property
+
 from app.net import acl as acllib
+from app.net import dhcp, ospf
 from app.net.addr import BROADCAST_MAC, make_mac, network_of, parent_iface, parse_ip, short_iface
-from app.net.model import Topology
+from app.net.l2 import l2_domains, vlan_allowed
+from app.net.model import HostIp, Topology
 
 HOST_TTL = 128
 ROUTER_TTL = 255
@@ -135,23 +139,6 @@ def describe(frame: Frame) -> tuple[str, dict]:
     return summary, {"l2": l2, "l3": l3, ("icmp" if p.proto == "icmp" else "tcp"): l4}
 
 
-def vlan_allowed(spec: str, vlan: int) -> bool:
-    spec = (spec or "all").strip().lower()
-    if spec in ("all", ""):
-        return True
-    if spec == "none":
-        return False
-    for part in spec.split(","):
-        part = part.strip()
-        if "-" in part:
-            a, b = part.split("-", 1)
-            if a.isdigit() and b.isdigit() and int(a) <= vlan <= int(b):
-                return True
-        elif part.isdigit() and int(part) == vlan:
-            return True
-    return False
-
-
 class Network:
     def __init__(self, topo: Topology, prev: Network | None = None):
         self.topo = topo
@@ -162,7 +149,12 @@ class Network:
             a, b = (link.a.device, link.a.port), (link.b.device, link.b.port)
             if a in self.mac and b in self.mac:
                 self.peers[a], self.peers[b] = b, a
+        self.leases: dict[str, HostIp] = {}
+        self.dhcp_errors: dict[str, str] = {}
         self.l3: dict[str, list[L3If]] = {d: self._build_l3(d) for d in self.devices}
+        dhcp.assign(self)
+        for d in self.leases:
+            self.l3[d] = self._build_l3(d)
 
         # state that survives config changes within a session (like a running Packet Tracer file)
         self.arp: dict[str, dict[IPv4Address, tuple[str, str]]] = defaultdict(dict)
@@ -189,14 +181,29 @@ class Network:
         self.storm = False
 
     # --- static facts ---------------------------------------------------------
+    @cached_property
+    def segments(self) -> dict[tuple[str, str], int]:
+        """(device, interface) -> broadcast domain id."""
+        return l2_domains(self)
+
+    @cached_property
+    def ospf_routes(self) -> dict[str, list[dict]]:
+        return ospf.compute(self)
+
+    def host_ip(self, device: str) -> HostIp:
+        """The IP settings a PC/server is really using: static ones, or its DHCP lease."""
+        cfg = self.devices[device].host.ip
+        return self.leases.get(device, HostIp(dhcp=True)) if cfg.dhcp else cfg
+
     def _build_l3(self, name: str) -> list[L3If]:
         dev = self.devices[name]
         out: list[L3If] = []
         if dev.type in ("pc", "server"):
-            net = network_of(dev.host.ip.address, dev.host.ip.mask)
+            ip = self.host_ip(name)
+            net = network_of(ip.address, ip.mask)
             if net is not None:
                 port = dev.ports[0]
-                out.append(L3If(name, port, IPv4Address(dev.host.ip.address), net, make_mac(name, port), port, None))
+                out.append(L3If(name, port, IPv4Address(ip.address), net, make_mac(name, port), port, None))
         elif dev.type == "router":
             for ifname, cfg in dev.router.interfaces.items():
                 net = network_of(cfg.ip, cfg.mask)
@@ -249,12 +256,20 @@ class Network:
 
     # --- routing --------------------------------------------------------------------
     def routing_table(self, device: str) -> list[dict]:
-        """Router RIB entries: code C/L/S, network, next hop, interface (only usable routes)."""
+        """Router RIB entries: code C/L/S/O, network, next hop, interface (only usable routes)."""
+        rows = self.local_routes(device)
+        if self.devices[device].type == "router":
+            known = {r["net"] for r in rows if r["code"] != "L"}  # connected and static beat OSPF (distance 110)
+            rows += [r for r in self.ospf_routes.get(device, []) if r["net"] not in known]
+        return rows
+
+    def local_routes(self, device: str) -> list[dict]:
+        """Connected, local and static routes (everything OSPF does not need to know about)."""
         rows: list[dict] = []
         up = [i for i in self.l3[device] if self.l3_up(i)]
         for i in up:
-            rows.append({"code": "C", "net": i.network, "via": None, "iface": i.name, "l3": i})
-            rows.append({"code": "L", "net": IPv4Network(f"{i.ip}/32"), "via": None, "iface": i.name, "l3": i})
+            rows.append({"code": "C", "net": i.network, "via": None, "iface": i.name, "l3": i, "ad": 0, "metric": 0})
+            rows.append({"code": "L", "net": IPv4Network(f"{i.ip}/32"), "via": None, "iface": i.name, "l3": i, "ad": 0, "metric": 0})
         dev = self.devices[device]
         if dev.type == "router":
             for r in dev.router.routes:
@@ -271,7 +286,7 @@ class Network:
                             if out:
                                 break
                 if out is not None:
-                    rows.append({"code": "S", "net": net, "via": nh, "iface": out.name, "l3": out})
+                    rows.append({"code": "S", "net": net, "via": nh, "iface": out.name, "l3": out, "ad": 1, "metric": 0})
         return rows
 
     def route(self, device: str, dst: IPv4Address) -> tuple[L3If, IPv4Address, str] | str:
@@ -281,13 +296,13 @@ class Network:
         up = [i for i in ifs if self.l3_up(i)]
         if dev.type in ("pc", "server"):
             if not ifs:
-                return "this device has no IP address"
+                return self.dhcp_errors.get(device, "this device has no IP address")
             if not up:
                 return "the network cable is unplugged or the link is down"
             i = up[0]
             if dst in i.network:
                 return i, dst, "directly connected"
-            gw = parse_ip(dev.host.ip.gateway)
+            gw = parse_ip(self.host_ip(device).gateway)
             if gw is None:
                 return f"{dst} is outside {i.network} and no default gateway is set"
             if gw not in i.network:
@@ -299,7 +314,7 @@ class Network:
         for row in self.routing_table(device):
             if row["code"] == "L" or dst not in row["net"]:
                 continue
-            key = (row["net"].prefixlen, 1 if row["code"] == "C" else 0)
+            key = (row["net"].prefixlen, -row["ad"])
             if best is None or key > best[0]:
                 best = (key, row)
         if best is None:
@@ -307,6 +322,8 @@ class Network:
         row = best[1]
         if row["code"] == "C":
             return row["l3"], dst, f"directly connected on {short_iface(row['iface'])}"
+        if row["code"].startswith("O"):
+            return row["l3"], row["via"], f"OSPF route {row['net']} via {row['via']}"
         return row["l3"], row["via"] if row["via"] in row["l3"].network else self._resolve_nh(device, row["via"]), \
             f"static route {row['net']} via {row['via']}"
 

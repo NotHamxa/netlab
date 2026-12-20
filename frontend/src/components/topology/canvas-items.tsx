@@ -70,9 +70,9 @@ export function DeviceNode({ data, selected }: NodeProps<DeviceNodeType>) {
           />
         )}
       </div>
-      <div className="mt-0.5 rounded px-1 text-[11px] font-semibold leading-tight text-slate-800">{data.name}</div>
+      <div className="mt-0.5 rounded px-1 bg-white/90 text-[11px] font-semibold leading-tight text-slate-800">{data.name}</div>
       {data.addresses.length > 0 && (
-        <div className="mt-0.5 flex flex-col items-center rounded border border-slate-200 bg-white/90 px-1 py-px font-mono text-[9px] leading-tight text-slate-600">
+        <div className="mt-0.5 flex flex-col items-center rounded border border-slate-200 bg-white px-1 py-px font-mono text-[9px] leading-tight text-slate-600">
           {data.addresses.map((a) => (
             <span key={a} className="whitespace-nowrap">
               {a}
@@ -99,12 +99,15 @@ function border(from: ReturnType<typeof iconBox>, to: ReturnType<typeof iconBox>
   if (!dx && !dy) return { x: from.cx, y: from.cy }
   const scale = 1 / Math.max(Math.abs(dx) / from.w, Math.abs(dy) / from.h)
   const p = { x: from.cx + dx * scale, y: from.cy + dy * scale }
-  // leaving through the bottom: start below the name and address labels so the cable never crosses them
-  if (dy > 0 && Math.abs(dy) / from.h >= Math.abs(dx) / from.w && from.below) {
-    const extra = from.below + 4
-    return { x: p.x + (dx / dy) * extra, y: p.y + extra }
-  }
   return p
+}
+
+/** Where the cable becomes visible: one that leaves through the bottom runs behind the name and address labels first. */
+function visible(from: ReturnType<typeof iconBox>, to: ReturnType<typeof iconBox>, p: { x: number; y: number }) {
+  const dx = to.cx - from.cx
+  const dy = to.cy - from.cy
+  if (dy <= 0 || Math.abs(dy) / from.h < Math.abs(dx) / from.w || !from.below) return p
+  return { x: p.x + (dx / dy) * from.below, y: p.y + from.below }
 }
 
 const along = (a: { x: number; y: number }, b: { x: number; y: number }, dist: number) => {
@@ -122,13 +125,18 @@ export function CableEdge({ id, source, target, data, selected }: EdgeProps<Cabl
   const b = border(tb, sb)
   const [path] = getStraightPath({ sourceX: a.x, sourceY: a.y, targetX: b.x, targetY: b.y })
   const stroke = data.state === 'ok' ? '#10b981' : data.state === 'fail' ? '#ef4444' : selected ? '#0284c7' : '#1f2937'
-  const la = along(a, b, 14)
-  const lb = along(b, a, 14)
-  const len = Math.hypot(b.x - a.x, b.y - a.y)
-  const ta = along(a, b, Math.min(42, len * 0.3))
-  const tbp = along(b, a, Math.min(42, len * 0.3))
-  const nx = -(b.y - a.y) / (len || 1)
-  const ny = (b.x - a.x) / (len || 1)
+  const va = visible(sb, tb, a)
+  const vb = visible(tb, sb, b)
+  const la = along(va, vb, 14)
+  const lb = along(vb, va, 14)
+  const len = Math.hypot(vb.x - va.x, vb.y - va.y)
+  const ta = along(va, vb, Math.min(42, len * 0.3))
+  const tbp = along(vb, va, Math.min(42, len * 0.3))
+  const full = Math.hypot(b.x - a.x, b.y - a.y) || 1
+  // port names sit beside the cable: further away when it is steep, because the text is wider than it is tall
+  const gap = 9 + (Math.abs(b.y - a.y) / full) * 8
+  const nx = (-(b.y - a.y) / full) * gap
+  const ny = ((b.x - a.x) / full) * gap
   const light = (up: boolean) => (up ? '#22c55e' : '#ef4444')
   const pk = data.packet
   return (
@@ -138,10 +146,10 @@ export function CableEdge({ id, source, target, data, selected }: EdgeProps<Cabl
       <circle cx={lb.x} cy={lb.y} r={4.2} fill={light(data.aUp && data.bUp)} stroke="white" strokeWidth={1.2} />
       {data.labels && len > 90 && (
         <>
-          <text x={ta.x + nx * 9} y={ta.y + ny * 9} fontSize={9} textAnchor="middle" dominantBaseline="middle" className="fill-slate-500 font-mono">
+          <text x={ta.x + nx} y={ta.y + ny} fontSize={9} textAnchor="middle" dominantBaseline="middle" className="fill-slate-500 font-mono">
             {shortPort(data.aPort)}
           </text>
-          <text x={tbp.x + nx * 9} y={tbp.y + ny * 9} fontSize={9} textAnchor="middle" dominantBaseline="middle" className="fill-slate-500 font-mono">
+          <text x={tbp.x + nx} y={tbp.y + ny} fontSize={9} textAnchor="middle" dominantBaseline="middle" className="fill-slate-500 font-mono">
             {shortPort(data.bPort)}
           </text>
         </>

@@ -7,7 +7,7 @@ from tests.helpers import solved
 def test_api_flow():
     with TestClient(app) as client:
         assert client.get("/api/health").json()["status"] == "ok"
-        assert len(client.get("/api/labs").json()) == 4
+        assert len(client.get("/api/labs").json()) == 6
         lab = client.get("/api/labs/lab1-first-network").json()
         assert lab["starterTopology"] and lab["checks"]
 

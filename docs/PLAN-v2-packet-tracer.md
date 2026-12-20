@@ -2,6 +2,10 @@
 
 Status: phases A-G built (see section 5). Docker grading supports the v2 model.
 
+Update (2026-12-20, v3): the screen was rebuilt around one Packet Tracer style workspace (free workspace by default,
+lab window with Check Results and Submit, device bar, undo, delete and automatic cables), and DHCP and OSPF were added.
+The README describes the current state.
+
 Goal: devices should look and behave like the ones in Cisco Packet Tracer and the CCNA course. PCs get an
 IP Configuration dialog and a Command Prompt; routers and switches get an IOS-style CLI; switches really
 switch (MAC learning, VLANs); routers really route and filter (ACLs); and students can watch packets move.

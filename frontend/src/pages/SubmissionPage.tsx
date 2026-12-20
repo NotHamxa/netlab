@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, CircleAlertIcon, ContainerIcon, CpuIcon, Loader2Icon, TimerIcon, AlertTriangleIcon } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { AppShell } from '@/components/AppShell'
 import { StatusBadge, formatDate } from '@/components/common'
@@ -19,6 +19,8 @@ export function SubmissionPage() {
   const [error, setError] = useState<string | null>(null)
   const [highlight, setHighlight] = useState<Highlight | null>(null)
   const lab = useLoad(() => (sub ? api.lab(sub.labId) : Promise.resolve(null)), [sub?.labId])
+  const topology = useMemo(() => normalize(sub?.topology), [sub?.topology])
+  const network = useLoad(() => (sub ? api.validate(topology) : Promise.resolve(null)), [sub?.id])
 
   // poll while grading
   useEffect(() => {
@@ -46,7 +48,6 @@ export function SubmissionPage() {
 
   const report = sub.report
   const grading = sub.status === 'queued' || sub.status === 'running'
-  const topology = normalize(sub.topology)
   const pct = sub.maxScore ? Math.round((sub.score / sub.maxScore) * 100) : 0
   const issues = report.issues ?? []
 
@@ -76,7 +77,7 @@ export function SubmissionPage() {
                 <span>{formatDate(sub.createdAt)}</span>
                 <span className="flex items-center gap-1">
                   {sub.mode === 'docker' ? <ContainerIcon className="size-3.5" /> : <CpuIcon className="size-3.5" />}
-                  {sub.mode === 'docker' ? 'Real containers' : 'Simulator'}
+                  {sub.mode === 'docker' ? 'Docker' : 'Simulator'}
                 </span>
                 {report.durationMs !== undefined && !grading && (
                   <span className="flex items-center gap-1">
@@ -113,7 +114,7 @@ export function SubmissionPage() {
             )}
           </div>
           <div className="h-[380px]">
-            <TopologyCanvas topology={topology} highlight={highlight} issues={issues} />
+            <TopologyCanvas topology={topology} leases={network.data?.leases} highlight={highlight} issues={report.issues} />
           </div>
         </Card>
 

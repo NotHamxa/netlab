@@ -154,7 +154,7 @@ export function InstructorPage() {
                       {s.rollNumber && <span className="text-muted-foreground"> ({s.rollNumber})</span>}
                     </TableCell>
                     <TableCell>{titles.get(s.labId) ?? s.labId}</TableCell>
-                    <TableCell>{s.mode === 'docker' ? 'containers' : 'simulator'}</TableCell>
+                    <TableCell>{s.mode === 'docker' ? 'Docker' : 'Simulator'}</TableCell>
                     <TableCell>
                       <StatusBadge status={s.status} />
                     </TableCell>

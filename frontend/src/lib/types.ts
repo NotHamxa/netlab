@@ -3,7 +3,8 @@
 export type Position = { x: number; y: number }
 export type DeviceType = 'pc' | 'server' | 'router' | 'switch'
 
-export type HostIp = { address: string; mask: string; gateway: string; dns: string }
+export type HostIp = { address: string; mask: string; gateway: string; dns: string; dhcp: boolean }
+export type Leases = Record<string, HostIp>
 export type Service = { proto: 'tcp'; port: number }
 export type HostConfig = { ip: HostIp; services: Service[] }
 
@@ -15,6 +16,8 @@ export type RouterInterface = {
   aclIn?: string | null
   aclOut?: string | null
   vlan?: number | null
+  helper?: string | null
+  ospfCost?: number | null
 }
 export type StaticRoute = { network: string; mask: string; nextHop: string }
 export type PortMatch = { op: 'eq' | 'neq' | 'gt' | 'lt' | 'range'; port: number; port2?: number | null }
@@ -32,7 +35,22 @@ export type AclEntry = {
   icmpType?: 'echo' | 'echo-reply' | null
 }
 export type Acl = { kind: 'standard' | 'extended'; entries: AclEntry[] }
-export type RouterConfig = { interfaces: Record<string, RouterInterface>; routes: StaticRoute[]; acls: Record<string, Acl> }
+export type DhcpPool = { network: string; mask: string; defaultRouter: string; dns: string }
+export type Ospf = {
+  processId: number
+  routerId: string
+  networks: { network: string; wildcard: string; area: number }[]
+  passive: string[]
+  defaultOriginate: boolean
+}
+export type RouterConfig = {
+  interfaces: Record<string, RouterInterface>
+  routes: StaticRoute[]
+  acls: Record<string, Acl>
+  dhcpPools: Record<string, DhcpPool>
+  dhcpExcluded: { start: string; end: string }[]
+  ospf?: Ospf | null
+}
 
 export type SwitchPort = {
   mode: 'access' | 'trunk'
@@ -74,6 +92,8 @@ export type CheckDef = {
   through?: string[]
   ip?: string | null
   subnet?: string | null
+  method?: 'static' | 'dhcp' | null
+  protocol?: 'static' | 'ospf' | null
   vlan?: number | null
   mode?: 'access' | 'trunk' | null
   direction?: 'in' | 'out'

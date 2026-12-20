@@ -43,6 +43,7 @@ class HostIp(CamelModel):
     mask: str = ""
     gateway: str = ""
     dns: str = ""
+    dhcp: bool = False  # ask a DHCP server instead of using the fields above
 
 
 class Service(CamelModel):
@@ -64,6 +65,8 @@ class RouterInterface(CamelModel):
     acl_in: str | None = None
     acl_out: str | None = None
     vlan: int | None = None  # sub-interfaces: encapsulation dot1Q <vlan>
+    helper: str | None = None  # ip helper-address (DHCP relay)
+    ospf_cost: int | None = None
 
 
 class StaticRoute(CamelModel):
@@ -97,10 +100,39 @@ class Acl(CamelModel):
     entries: list[AclEntry] = Field(default_factory=list)
 
 
+class DhcpPool(CamelModel):
+    network: str = ""
+    mask: str = ""
+    default_router: str = ""
+    dns: str = ""
+
+
+class DhcpExcluded(CamelModel):
+    start: str
+    end: str
+
+
+class OspfNetwork(CamelModel):
+    network: str
+    wildcard: str
+    area: int = 0
+
+
+class Ospf(CamelModel):
+    process_id: int = 1
+    router_id: str = ""
+    networks: list[OspfNetwork] = Field(default_factory=list)
+    passive: list[str] = Field(default_factory=list)  # interface names
+    default_originate: bool = False
+
+
 class RouterConfig(CamelModel):
     interfaces: dict[str, RouterInterface] = Field(default_factory=dict)
     routes: list[StaticRoute] = Field(default_factory=list)
     acls: dict[str, Acl] = Field(default_factory=dict)
+    dhcp_pools: dict[str, DhcpPool] = Field(default_factory=dict)
+    dhcp_excluded: list[DhcpExcluded] = Field(default_factory=list)
+    ospf: Ospf | None = None
 
 
 # --- switch -----------------------------------------------------------------------

@@ -5,6 +5,7 @@ import type {
   Issue,
   Lab,
   LabSummary,
+  Leases,
   PduResult,
   Report,
   Submission,
@@ -33,9 +34,10 @@ export const api = {
   health: () => request<Health>('/health'),
   labs: () => request<LabSummary[]>('/labs'),
   lab: (id: string) => request<Lab>(`/labs/${id}`),
-  validate: (topology: Topology, labId?: string) => post<{ ok: boolean; issues: Issue[] }>('/validate', { labId, topology }),
+  validate: (topology: Topology, labId?: string) => post<{ ok: boolean; issues: Issue[]; leases: Leases }>('/validate', { labId, topology }),
   console: (body: { sessionId: string; topology: Topology; device: string; line: string; state: ConsoleState }) =>
     post<ConsoleResponse>('/console', body),
+  complete: (body: { topology: Topology; device: string; line: string; state: ConsoleState }) => post<{ line: string }>('/complete', body),
   pdu: (body: { sessionId: string; topology: Topology; from: string; to: string; proto: 'icmp' | 'tcp'; port?: number }) =>
     post<PduResult>('/pdu', body),
   simulate: (labId: string, topology: Topology) => post<Report>(`/labs/${labId}/simulate`, { topology }),

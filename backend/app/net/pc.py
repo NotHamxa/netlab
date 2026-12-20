@@ -14,6 +14,8 @@ arp        Display the arp table
 help       Display the list of available commands
 ipconfig   Display network configuration
 ping       Send echo messages
+ssh        Test an SSH server (ssh -l user target)
+telnet     Open a TCP connection (telnet target [port])
 tracert    Trace route to destination"""
 
 
@@ -37,7 +39,15 @@ def run(net_factory: Callable[[], Network], device: str, line: str) -> str:
     if cmd in ("?", "help"):
         return HELP_TEXT
     if cmd == "ipconfig":
-        ip = dev.host.ip
+        flag = parts[1].lower() if len(parts) > 1 else ""
+        if flag in ("/renew", "/release"):
+            if not dev.host.ip.dhcp:
+                return "Port is not in DHCP mode."
+            if flag == "/release":
+                return "NETLAB keeps DHCP leases up to date by itself. Choose Static in IP Configuration to drop one."
+            if device not in net.leases:
+                return net.dhcp_errors.get(device, "DHCP request failed.")
+        ip = net.host_ip(device)
         lines = ["", "FastEthernet0 Connection:(default port)", "",
                  "   Connection-specific DNS Suffix..: "]
         if len(parts) > 1 and parts[1].lower() == "/all":
@@ -47,6 +57,7 @@ def run(net_factory: Callable[[], Network], device: str, line: str) -> str:
                   f"   Subnet Mask.....................: {ip.mask or '0.0.0.0'}",
                   f"   Default Gateway.................: {ip.gateway or '0.0.0.0'}"]
         if len(parts) > 1 and parts[1].lower() == "/all":
+            lines.append(f"   DHCP Enabled....................: {'Yes' if dev.host.ip.dhcp else 'No'}")
             lines.append(f"   DNS Servers.....................: {ip.dns or '0.0.0.0'}")
         return "\n".join(lines) + "\n"
     if cmd == "arp":
@@ -113,6 +124,26 @@ def run(net_factory: Callable[[], Network], device: str, line: str) -> str:
             out.append(f"  {n:<3} {cells}{tail}")
         out += ["", "Trace complete."]
         return "\n".join(out) + "\n"
+    if cmd in ("telnet", "ssh"):
+        args = parts[1:]
+        if cmd == "ssh":
+            if len(args) < 3 or args[0].lower() != "-l":
+                return "Usage: ssh -l username target"
+            args = args[2:]
+        if not args:
+            return "Usage: telnet target [port]"
+        port = args[1] if len(args) > 1 else ("22" if cmd == "ssh" else "23")
+        if not port.isdigit() or not 1 <= int(port) <= 65535:
+            return "Invalid port number."
+        ip = _resolve(net, args[0])
+        if ip is None:
+            return f"Could not find host {args[0]}."
+        status = net.tcp_connect(device, ip, int(port)).status
+        if status == "open":
+            return f"Trying {ip} ...Open\n\n[Port {port} answered. NETLAB has no login shell, so the connection was closed again.]"
+        if status == "refused":
+            return f"Trying {ip} ...\n% Connection refused by remote host"
+        return f"Trying {ip} ...\n% Connection timed out; remote host not responding"
     if cmd == "cls":
         return ""
     return "Invalid Command."

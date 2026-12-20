@@ -1,142 +1,134 @@
 import { PlusIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
-import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { PORTS, peerOf, shortPort } from '@/lib/topology'
-import { cn } from '@/lib/utils'
+import { PORTS, adminUp, peerOf, shortPort } from '@/lib/topology'
 import { useDevices } from './DeviceContext'
-import { CommitInput, EquivalentCommands, Section, Toggle, nativeSelect } from './fields'
+import { CommitInput, ConfigPages, Row, Toggle, nativeSelect, useRun, type Page } from './fields'
 
 export function SwitchConfig({ device }: { device: string }) {
   const ctx = useDevices()
   const topo = ctx.topology
   const sw = topo.devices[device]?.switch
+  const run = useRun(device)
   const [vlan, setVlan] = useState({ id: '', name: '' })
-  const [onlyCabled, setOnlyCabled] = useState(true)
+  const [all, setAll] = useState(false)
   if (!sw) return null
 
-  const run = async (cmds: string[]) => {
-    try {
-      const { outputs } = await ctx.runCommands(device, cmds)
-      const errors = outputs.filter((o) => o.startsWith('%') && !o.includes('Creating vlan') && !o.includes('%LINK'))
-      if (errors.length) toast.error(errors.join('\n'))
-    } catch (e) {
-      toast.error((e as Error).message)
+  const vlans = Object.entries(sw.vlans).sort((a, b) => Number(a[0]) - Number(b[0]))
+  const ports = PORTS.switch.filter((p) => all || peerOf(topo, device, p))
+
+  const portPage = (p: string): Page => {
+    const sp = sw.ports[p]
+    const peer = peerOf(topo, device, p)
+    const set = (line: string) => run([`interface ${p}`, line, 'exit'])
+    return {
+      id: p,
+      label: shortPort(p),
+      note: sp.mode === 'trunk' ? 'trunk' : `VLAN ${sp.accessVlan}`,
+      on: !!peer && adminUp(topo, device, p) && adminUp(topo, peer.device, peer.port),
+      render: () => (
+        <div className="space-y-3">
+          <p className="text-xs text-slate-500">{peer ? `Connected to ${peer.device} ${shortPort(peer.port)}.` : 'No cable connected.'}</p>
+          <Row label="Port status">
+            <Toggle on={!sp.shutdown} label={`${p} on`} onChange={(on) => set(on ? 'no shutdown' : 'shutdown')} />
+            <span className="text-sm">{sp.shutdown ? 'Off' : 'On'}</span>
+          </Row>
+          <Row label="Mode">
+            <select className={nativeSelect} value={sp.mode} aria-label="Mode" onChange={(e) => set(`switchport mode ${e.target.value}`)}>
+              <option value="access">Access (one VLAN, for PCs)</option>
+              <option value="trunk">Trunk (many VLANs, for switches and routers)</option>
+            </select>
+          </Row>
+          {sp.mode === 'access' ? (
+            <Row label="VLAN">
+              <select className={nativeSelect} value={String(sp.accessVlan)} aria-label="VLAN" onChange={(e) => set(`switchport access vlan ${e.target.value}`)}>
+                {!sw.vlans[String(sp.accessVlan)] && <option value={String(sp.accessVlan)}>{sp.accessVlan} (deleted)</option>}
+                {vlans.map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {id} ({name})
+                  </option>
+                ))}
+              </select>
+            </Row>
+          ) : (
+            <>
+              <Row label="Allowed VLANs">
+                <CommitInput value={sp.allowedVlans} ariaLabel="Allowed VLANs" className="max-w-44 font-mono" onCommit={(v) => set(`switchport trunk allowed vlan ${v || 'all'}`)} />
+              </Row>
+              <Row label="Native VLAN">
+                <CommitInput value={String(sp.nativeVlan)} ariaLabel="Native VLAN" className="max-w-20 font-mono" onCommit={(v) => v && set(`switchport trunk native vlan ${v}`)} />
+              </Row>
+            </>
+          )}
+        </div>
+      ),
     }
   }
 
-  const vlans = Object.entries(sw.vlans).sort((a, b) => Number(a[0]) - Number(b[0]))
-  const ports = PORTS.switch.filter((p) => !onlyCabled || peerOf(topo, device, p))
-
   return (
-    <div className="space-y-5 p-4">
-      <Section title="Global settings">
-        <div className="flex items-center gap-2">
-          <span className="w-24 text-xs text-muted-foreground">Hostname</span>
-          <CommitInput value={device} onCommit={(v) => v && run([`hostname ${v}`])} className="max-w-48" ariaLabel="Hostname" />
-        </div>
-      </Section>
-
-      <Section title="VLAN database">
-        <div className="flex flex-wrap gap-1.5">
-          {vlans.map(([id, name]) => (
-            <span key={id} className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
-              <span className="font-mono font-semibold">{id}</span> {name}
-              {id !== '1' && (
-                <button aria-label={`Delete VLAN ${id}`} onClick={() => run([`no vlan ${id}`])} className="text-muted-foreground hover:text-red-600">
-                  <Trash2Icon className="size-3" />
-                </button>
-              )}
-            </span>
-          ))}
-        </div>
-        <div className="flex gap-1.5">
-          <Input className="h-7 w-20 text-xs" placeholder="VLAN #" value={vlan.id} onChange={(e) => setVlan({ ...vlan, id: e.target.value })} />
-          <Input className="h-7 w-40 text-xs" placeholder="Name" value={vlan.name} onChange={(e) => setVlan({ ...vlan, name: e.target.value })} />
-          <Button
-            size="xs"
-            variant="outline"
-            className="h-7"
-            disabled={!/^\d+$/.test(vlan.id)}
-            onClick={() => {
-              run([`vlan ${vlan.id}`, ...(vlan.name ? [`name ${vlan.name.replace(/\s+/g, '_')}`] : []), 'exit'])
-              setVlan({ id: '', name: '' })
-            }}
-          >
-            <PlusIcon /> Add VLAN
-          </Button>
-        </div>
-      </Section>
-
-      <Section
-        title="Interfaces"
-        action={
-          <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
-            <input type="checkbox" checked={onlyCabled} onChange={(e) => setOnlyCabled(e.target.checked)} /> cabled only
-          </label>
-        }
-      >
-        {ports.length === 0 && <p className="text-xs text-muted-foreground">No cabled ports yet.</p>}
-        <div className="space-y-1">
-          {ports.map((p) => {
-            const sp = sw.ports[p]
-            const peer = peerOf(topo, device, p)
-            return (
-              <div key={p} className="grid grid-cols-[110px_36px_84px_1fr] items-center gap-1.5">
-                <div className="min-w-0">
-                  <div className="font-mono text-xs font-medium">{shortPort(p)}</div>
-                  <div className={cn('truncate text-[10px]', peer ? 'text-muted-foreground' : 'text-muted-foreground/60')}>
-                    {peer ? `to ${peer.device} ${shortPort(peer.port)}` : 'not cabled'}
-                  </div>
-                </div>
-                <Toggle on={!sp.shutdown} label={`${p} on`} onChange={(on) => run([`interface ${p}`, on ? 'no shutdown' : 'shutdown', 'exit'])} />
-                <select
-                  className={nativeSelect}
-                  value={sp.mode}
-                  aria-label={`${p} mode`}
-                  onChange={(e) => run([`interface ${p}`, `switchport mode ${e.target.value}`, 'exit'])}
-                >
-                  <option value="access">Access</option>
-                  <option value="trunk">Trunk</option>
-                </select>
-                {sp.mode === 'access' ? (
-                  <select
-                    className={nativeSelect}
-                    value={String(sp.accessVlan)}
-                    aria-label={`${p} VLAN`}
-                    onChange={(e) => run([`interface ${p}`, `switchport access vlan ${e.target.value}`, 'exit'])}
-                  >
+    <ConfigPages
+      device={device}
+      groups={[
+        {
+          title: 'Global',
+          pages: [
+            {
+              id: 'settings',
+              label: 'Settings',
+              render: () => (
+                <Row label="Hostname">
+                  <CommitInput value={device} ariaLabel="Hostname" className="max-w-52" onCommit={(v) => v && run([`hostname ${v}`])} />
+                </Row>
+              ),
+            },
+            {
+              id: 'vlans',
+              label: 'VLANs',
+              note: String(vlans.length),
+              render: () => (
+                <>
+                  <p className="text-xs text-slate-500">Create a VLAN here, then open a port in the list on the left to put it in that VLAN.</p>
+                  <div>
                     {vlans.map(([id, name]) => (
-                      <option key={id} value={id}>
-                        VLAN {id} ({name})
-                      </option>
+                      <div key={id} className="flex h-8 items-center gap-3 border-b border-slate-100 text-sm last:border-0">
+                        <span className="w-12 font-mono">{id}</span>
+                        <span className="flex-1">{name}</span>
+                        {id !== '1' && (
+                          <Button variant="ghost" size="icon-xs" aria-label={`Delete VLAN ${id}`} title="Delete" onClick={() => run([`no vlan ${id}`])}>
+                            <Trash2Icon />
+                          </Button>
+                        )}
+                      </div>
                     ))}
-                  </select>
-                ) : (
-                  <div className="flex items-center gap-1">
-                    <CommitInput
-                      value={sp.allowedVlans}
-                      ariaLabel={`${p} allowed VLANs`}
-                      className="font-mono"
-                      onCommit={(v) => run([`interface ${p}`, `switchport trunk allowed vlan ${v || 'all'}`, 'exit'])}
-                    />
-                    <span className="text-[10px] text-muted-foreground">native</span>
-                    <CommitInput
-                      value={String(sp.nativeVlan)}
-                      ariaLabel={`${p} native VLAN`}
-                      className="w-12 font-mono"
-                      onCommit={(v) => v && run([`interface ${p}`, `switchport trunk native vlan ${v}`, 'exit'])}
-                    />
                   </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </Section>
-
-      <EquivalentCommands commands={ctx.equivalent(device)} />
-    </div>
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      if (!/^\d+$/.test(vlan.id)) return
+                      run([`vlan ${vlan.id}`, ...(vlan.name.trim() ? [`name ${vlan.name.trim().replace(/\s+/g, '_')}`] : []), 'exit'])
+                      setVlan({ id: '', name: '' })
+                    }}
+                  >
+                    <Input className="h-8 w-24" placeholder="Number" aria-label="VLAN number" value={vlan.id} onChange={(e) => setVlan({ ...vlan, id: e.target.value })} />
+                    <Input className="h-8 w-40" placeholder="Name" aria-label="VLAN name" value={vlan.name} onChange={(e) => setVlan({ ...vlan, name: e.target.value })} />
+                    <Button type="submit" size="sm" variant="outline" disabled={!/^\d+$/.test(vlan.id)}>
+                      <PlusIcon /> Add VLAN
+                    </Button>
+                  </form>
+                </>
+              ),
+            },
+          ],
+        },
+        { title: all ? 'All ports' : 'Connected ports', pages: ports.map(portPage) },
+      ]}
+      footer={
+        <button onClick={() => setAll(!all)} className="px-3 py-1 text-xs text-slate-500 underline hover:text-slate-900">
+          {all ? 'Show connected ports only' : 'Show all 26 ports'}
+        </button>
+      }
+    />
   )
 }

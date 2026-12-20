@@ -14,10 +14,10 @@ description: |
   | R3 Gi0/1 - PC3 | 192.168.3.0/24 | R3 `.1`, PC3 `.10` |
 
   **Tasks**
-  1. Configure every router interface (`ip address ...`, `no shutdown`) and both PCs.
-  2. Add **static routes** (`ip route <network> <mask> <next-hop>`) so every router can reach
-     both PC networks. R2 needs two routes; R1 and R3 can use one each (or a default route).
-  3. Check with `show ip route` and `ping` / `tracert`.
+  1. Configure every router interface and both PCs.
+  2. Add **static routes** so every router can reach both PC networks.
+     Work out which networks each router does not know yet.
+  3. Check your work with `show ip route`, `ping` and `tracert`.
 
   Remember: the reply needs a route back too.
 requirements:

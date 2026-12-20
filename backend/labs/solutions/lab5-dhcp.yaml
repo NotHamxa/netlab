@@ -1,0 +1,14 @@
+dhcp: [PC1, PC2, PC3]
+cli:
+  R1: |
+    enable
+    conf t
+    ip dhcp excluded-address 192.168.10.1 192.168.10.10
+    ip dhcp excluded-address 192.168.20.1 192.168.20.10
+    ip dhcp pool STAFF
+    network 192.168.10.0 255.255.255.0
+    default-router 192.168.10.1
+    ip dhcp pool GUESTS
+    network 192.168.20.0 255.255.255.0
+    default-router 192.168.20.1
+    end

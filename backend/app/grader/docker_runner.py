@@ -1,18 +1,21 @@
 """Run a NETLAB topology on real Linux containers.
 
   * every layer-2 segment (a cable, or a switch VLAN) is its own Docker network
-  * PC/server: address, default gateway, listening TCP services (nc)
-  * router: interfaces (+ 802.1Q sub-interfaces), static routes, IOS ACLs translated to iptables
-    (one chain per ACL, first match wins, implicit deny = REJECT with admin-prohibited like IOS)
+  * PC/server: address (static, or leased with a real DHCP exchange), default gateway, listening TCP services (nc)
+  * router: interfaces (+ 802.1Q sub-interfaces), static routes, OSPF (BIRD), DHCP server and relay (dnsmasq),
+    IOS ACLs translated to iptables (one chain per ACL, first match wins, implicit deny = REJECT with
+    admin-prohibited like IOS)
   * switch: not a container; every switch VLAN (followed across trunks) becomes one Docker network,
     so access ports, trunks, native VLANs and router-on-a-stick map onto real broadcast domains
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shlex
+import time
 import uuid
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -22,11 +25,13 @@ import docker
 from docker.errors import APIError, ImageNotFound, NotFound
 
 from app.grader.checks import SimProber
-from app.net.addr import mask_to_prefix, parse_ip, short_iface
-from app.net.engine import Network, vlan_allowed
+from app.net import dhcp, ospf
+from app.net.addr import mask_to_prefix, network_of, parse_ip, short_iface
+from app.net.engine import Network
+from app.net.l2 import l2_domains
 from app.net.model import AclEntry, PortMatch, Topology
 
-IMAGE = "netlab-node:latest"
+IMAGE = "netlab-node:3"  # bump together with node-image/Dockerfile so an old image is rebuilt
 NODE_IMAGE_DIR = Path(__file__).resolve().parents[3] / "node-image"
 LABEL = "netlab.run"
 
@@ -102,63 +107,6 @@ def acl_rules(chain: str, kind: str, entries: list[AclEntry]) -> list[list[str]]
     return rules
 
 
-def l2_domains(net: Network) -> dict[tuple[str, str], int]:
-    """Which router/host interfaces share a broadcast domain, following cables, switch VLANs and trunks
-    exactly like the simulator does. Returns {(device, interface): domain id}."""
-    topo = net.topo
-    parent: dict = {}
-
-    def find(x):
-        parent.setdefault(x, x)
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        parent[find(a)] = find(b)
-
-    def attach(device: str, port: str) -> dict:
-        """What this port puts on the wire: {None: untagged node, vlan: tagged node}."""
-        dev = topo.devices[device]
-        if not net.admin_up(device, port):
-            return {}
-        if dev.type in ("pc", "server"):
-            return {None: ("ep", device, port)}
-        if dev.type == "router":
-            out = {None: ("ep", device, port)}
-            for name, cfg in dev.router.interfaces.items():
-                if name.startswith(port + ".") and cfg.vlan is not None and not cfg.shutdown:
-                    out[cfg.vlan] = ("ep", device, name)
-            return out
-        sw = dev.switch
-        sp = sw.ports[port]
-        if sp.mode == "access":
-            return {None: ("sw", device, sp.access_vlan)} if sp.access_vlan in sw.vlans else {}
-        out = {}
-        for vid in sw.vlans:
-            if vlan_allowed(sp.allowed_vlans, vid):
-                out[None if vid == sp.native_vlan else vid] = ("sw", device, vid)
-        return out
-
-    for link in topo.links:
-        a, b = attach(link.a.device, link.a.port), attach(link.b.device, link.b.port)
-        for tag, node in a.items():
-            if tag in b:
-                union(node, b[tag])
-    ids: dict = {}
-    out: dict[tuple[str, str], int] = {}
-    for node in list(parent):
-        if node[0] == "ep":
-            root = find(node)
-            out[(node[1], node[2])] = ids.setdefault(root, len(ids))
-    # only keep domains with at least two interfaces in them
-    counts: dict[int, int] = {}
-    for d in out.values():
-        counts[d] = counts.get(d, 0) + 1
-    return {k: v for k, v in out.items() if counts[v] > 1}
-
-
 class DockerRunner:
     """Hosts and routers run as containers. Switches are not containers: each switch VLAN (joined across
     trunks and cables as the simulator decides) becomes one Docker network, and router sub-interfaces
@@ -223,11 +171,20 @@ class DockerRunner:
             c.start()
             c.reload()
             self._rename(name, c, mine)
-            if dev.type == "router":
-                self._cfg_router(name)
-            else:
-                self._cfg_host(name)
             self.log(f"started {dev.type} {name}")
+
+        # the order matters: routing first (DHCP relays need it), then leases, then the ACLs that filter traffic
+        routers = [n for n in self.containers if self.topo.devices[n].type == "router"]
+        for name in routers:
+            self._cfg_router(name)
+        self._start_ospf(routers)
+        for name in routers:
+            self._start_dhcp(name)
+        for name in self.containers:
+            if name not in routers:
+                self._cfg_host(name)
+        for name in routers:
+            self._cfg_acls(name)
         return [f"docker deployment {self.prefix} ready"]
 
     def _rename(self, name: str, c, mine: list[tuple[str, str]]) -> None:
@@ -250,9 +207,14 @@ class DockerRunner:
     def _cfg_host(self, name: str) -> None:
         dev = self.topo.devices[name]
         port = dev.ports[0]
-        ip = dev.host.ip
+        ip = self.net.host_ip(name)
         prefix = mask_to_prefix(ip.mask) if ip.mask else None
-        if parse_ip(ip.address) and prefix is not None and (name, port) in self.port_net:
+        if ip.dhcp:
+            if (name, port) in self.port_net:
+                code, _ = self.sh(name, f"udhcpc -i {linux_name(port)} -n -q -t 5 -T 1")
+                _, got = self.sh(name, f"ip -4 -o addr show dev {linux_name(port)} | awk '{{print $4}}'")
+                self.log(f"  {name}: DHCP lease {got}" if code == 0 and got else f"  {name}: no DHCP server answered")
+        elif parse_ip(ip.address) and prefix is not None and (name, port) in self.port_net:
             self.sh(name, f"ip addr add {ip.address}/{prefix} dev {linux_name(port)}")
             if parse_ip(ip.gateway):
                 code, out = self.sh(name, f"ip route add default via {ip.gateway}")
@@ -274,6 +236,82 @@ class DockerRunner:
             code, out = self.sh(name, f"ip route replace {r.network}/{prefix} via {r.next_hop}")
             if code:
                 self.log(f"  {name}: ip route {r.network} {r.mask} {r.next_hop} is not active ({out})")
+
+    def _write(self, name: str, path: str, text: str) -> None:
+        self.sh(name, f"echo {base64.b64encode(text.encode()).decode()} | base64 -d > {path}")
+
+    def _start_ospf(self, routers: list[str]) -> None:
+        """One BIRD daemon per OSPF router, with 1 second hellos so grading does not wait 40 s for adjacencies."""
+        expected: dict[str, set[str]] = {}
+        for name in routers:
+            proc = self.topo.devices[name].router.ospf
+            ifs = [i for i in ospf.interfaces(self.net, name) if (name, i.l3.name) in self.port_net]
+            if proc is None or not ifs:
+                continue
+            areas: dict[int, list[str]] = {}
+            for i in ifs:
+                opts = f"cost {i.cost}; " + ("stub yes;" if i.passive else "type broadcast; hello 1; dead 4; wait 2; retransmit 2;")
+                areas.setdefault(i.area, []).append(f'    interface "{linux_name(i.l3.name)}" {{ {opts} }};')
+            originate = proc.default_originate and any(r["net"].prefixlen == 0 for r in self.net.local_routes(name))
+            static = 'protocol static gw { ipv4; route 0.0.0.0/0 unreachable; }\n' if originate else ""
+            export = 'filter { if proto = "gw" then { ospf_metric2 = 1; accept; } reject; }' if originate else "none"
+            body = "\n".join(f"  area {a} {{\n" + "\n".join(lines) + "\n  };" for a, lines in sorted(areas.items()))
+            self._write(name, "/etc/bird.conf", (
+                f"router id {ospf.router_id(self.net, name)};\nprotocol device {{ scan time 1; }}\n"
+                f'protocol kernel {{ ipv4 {{ import none; export where proto = "o"; }}; }}\n{static}'
+                f"protocol ospf v2 o {{\n  ipv4 {{ import all; export {export}; }};\n{body}\n}}\n"))
+            code, out = self.sh(name, "bird -c /etc/bird.conf")
+            if code:
+                raise RuntimeError(f"{name}: OSPF daemon did not start: {out}")
+            expected[name] = {str(r["net"]) for r in self.net.routing_table(name) if r["code"].startswith("O")}
+        if not expected:
+            return
+        self.log(f"OSPF running on {', '.join(expected)}, waiting for it to converge")
+        waiting = dict(expected)
+        deadline = time.monotonic() + 30
+        while waiting and time.monotonic() < deadline:
+            time.sleep(1)
+            for name in list(waiting):
+                _, out = self.sh(name, "ip -j route show proto bird")
+                have = {r["dst"] for r in json.loads(out or "[]")}
+                have = {"0.0.0.0/0" if d == "default" else d if "/" in d else f"{d}/32" for d in have}
+                if waiting[name] <= have:
+                    del waiting[name]
+        for name, nets in waiting.items():
+            self.log(f"  {name}: some OSPF routes did not show up in time ({', '.join(sorted(nets))})")
+        if not waiting:
+            self.log("OSPF converged")
+
+    def _start_dhcp(self, name: str) -> None:
+        """dnsmasq as DHCP server and/or relay. Each PC is pinned to the address the simulator shows on the canvas."""
+        cfg = self.topo.devices[name].router
+        args: list[str] = []
+        for n, pool in enumerate(cfg.dhcp_pools.values()):
+            subnet = network_of(pool.network, pool.mask)
+            if subnet is None or subnet.prefixlen > 30:
+                continue
+            tag = f"p{n}"
+            args.append(f"--dhcp-range=set:{tag},{subnet[1]},{subnet[-2]},{subnet.netmask}")
+            args.append(f"--dhcp-option=tag:{tag},3" + (f",{pool.default_router}" if pool.default_router else ""))
+            if pool.dns:
+                args.append(f"--dhcp-option=tag:{tag},6,{pool.dns}")
+        if args:
+            for host, lease in dhcp.bindings(self.net, name):
+                mac = next(iter(self.containers[host].attrs["NetworkSettings"]["Networks"].values()))["MacAddress"]
+                args.append(f"--dhcp-host={mac},{lease.address}")
+        for ifname, iface in cfg.interfaces.items():
+            if iface.helper and iface.ip and (name, ifname) in self.port_net:
+                args.append(f"--dhcp-relay={iface.ip},{iface.helper}")
+        if args:
+            code, out = self.sh(name, shlex.join(["dnsmasq", "--port=0", "--no-resolv", "--no-hosts", "--no-ping", "--dhcp-authoritative",
+                                                  "--dhcp-leasefile=/tmp/leases", *args]))
+            if code:
+                self.log(f"  {name}: DHCP service problem: {out}")
+
+    def _cfg_acls(self, name: str) -> None:
+        cfg = self.topo.devices[name].router
+        if cfg.ospf is not None:  # the simulator does not filter routing protocols either
+            self.sh(name, "iptables -A INPUT -p 89 -j ACCEPT")
         chains: dict[str, str] = {}
         for i, (aname, acl) in enumerate(cfg.acls.items()):
             chain = f"ACL{i}-{re.sub(r'[^A-Za-z0-9]', '', aname)[:20]}"

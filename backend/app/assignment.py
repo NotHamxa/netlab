@@ -38,6 +38,7 @@ class RouteCheck(CheckBase):
     device: str
     destination: str  # "default" or CIDR
     via: str | None = None  # device name, Device:Port or IP
+    protocol: Literal["static", "ospf"] | None = None  # how the route must be learned
 
 
 class InterfaceCheck(CheckBase):
@@ -46,6 +47,8 @@ class InterfaceCheck(CheckBase):
     port: str  # e.g. Gi0/0, GigabitEthernet0/0.10, Fa0
     ip: str | None = None  # exact "10.0.1.1/24"
     subnet: str | None = None  # or any address in this subnet
+    first: str | None = None  # lowest acceptable address (to check DHCP exclusions)
+    method: Literal["static", "dhcp"] | None = None  # PCs/servers: how the address must be set
     up: bool = True  # also require the interface to be up/up
 
 
@@ -65,10 +68,12 @@ class VlanCheck(CheckBase):
 
 
 class AclCheck(CheckBase):
+    """An ACL is applied. Leave port/direction out to accept any interface, and let traffic checks judge the policy."""
+
     type: Literal["acl"]
     device: str
-    port: str
-    direction: Literal["in", "out"]
+    port: str | None = None
+    direction: Literal["in", "out"] | None = None
     kind: Literal["standard", "extended"] | None = None
 
 

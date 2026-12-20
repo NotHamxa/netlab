@@ -29,7 +29,7 @@ export function DeviceWindow({
   const drag = useRef<{ dx: number; dy: number } | null>(null)
   if (!dev) return null
   const isHost = dev.type === 'pc' || dev.type === 'server'
-  const tabs = isHost ? ['Config', 'Desktop'] : ['Config', 'CLI']
+  const tabs = isHost ? ['Desktop', 'Config'] : ['CLI', 'Config']
   const tab = tabs.includes(win.tab) ? win.tab : isHost ? 'Desktop' : 'CLI'
 
   const down = (e: PointerEvent<HTMLDivElement>) => {
@@ -45,12 +45,12 @@ export function DeviceWindow({
 
   return (
     <div
-      className="absolute flex h-[min(520px,85%)] w-[min(640px,92%)] min-h-64 min-w-96 resize flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
+      className="absolute flex h-[min(560px,92%)] w-[min(640px,92%)] min-h-64 min-w-96 resize flex-col overflow-hidden rounded-lg border border-slate-400 bg-background shadow-xl"
       style={{ left: win.x, top: win.y, zIndex: 20 + win.z }}
       onPointerDownCapture={onFocus}
     >
       <div
-        className="flex cursor-move items-center gap-2 border-b bg-gradient-to-b from-slate-50 to-slate-100 px-3 py-1.5 select-none"
+        className="flex cursor-move items-center gap-2 border-b bg-slate-200 px-3 py-1.5 select-none"
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={() => (drag.current = null)}
@@ -68,7 +68,7 @@ export function DeviceWindow({
             key={t}
             onClick={() => onChange({ ...win, tab: t })}
             className={cn(
-              'rounded-t-md border border-b-0 px-3 py-1 text-xs font-medium',
+              'rounded-t-md border border-b-0 px-3.5 py-1 text-sm font-medium',
               t === tab ? 'border-border bg-background' : 'border-transparent text-muted-foreground hover:text-foreground',
             )}
           >
@@ -76,7 +76,7 @@ export function DeviceWindow({
           </button>
         ))}
       </div>
-      <div className={cn('min-h-0 flex-1', tab === 'Config' ? 'overflow-auto' : 'overflow-hidden')}>
+      <div className={cn('min-h-0 flex-1', tab === 'Config' && isHost ? 'overflow-auto' : 'overflow-hidden')}>
         {tab === 'CLI' && <Terminal device={win.device} />}
         {tab === 'Desktop' && <HostDesktop device={win.device} />}
         {tab === 'Config' && dev.type === 'router' && <RouterConfig device={win.device} />}

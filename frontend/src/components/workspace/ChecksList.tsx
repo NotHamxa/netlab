@@ -13,7 +13,7 @@ function describe(check: CheckDef): string {
     case 'tcp':
       return `tcp ${check.from} -> ${check.to}:${check.port}${must}`
     case 'route':
-      return `route on ${check.device} to ${check.destination}${check.via ? ` via ${check.via}` : ''}`
+      return `${check.protocol ? `${check.protocol} ` : ''}route on ${check.device} to ${check.destination}${check.via ? ` via ${check.via}` : ''}`
     case 'interface':
       return `${check.device} ${check.port}${check.ip ? ` = ${check.ip}` : check.subnet ? ` in ${check.subnet}` : ''}`
     case 'path':
@@ -21,7 +21,7 @@ function describe(check: CheckDef): string {
     case 'vlan':
       return `${check.device} ${check.port}${check.mode ? ` ${check.mode}` : ''}${check.vlan ? ` VLAN ${check.vlan}` : ''}`
     case 'acl':
-      return `${check.kind ?? ''} ACL ${check.direction} on ${check.device} ${check.port}`.trim()
+      return [check.kind, 'ACL', check.direction, 'on', check.device, check.port].filter(Boolean).join(' ')
   }
 }
 
@@ -46,7 +46,6 @@ export function ChecksList({
               <PassIcon passed={r?.passed} pending={!r} className="mt-0.5" />
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium leading-snug">{check.title}</div>
-                <div className="font-mono text-[11px] text-muted-foreground">{describe(check)}</div>
               </div>
               <Badge variant="secondary" className="shrink-0 tabular-nums">
                 {r ? `${r.earned}/${r.points}` : `${check.points} pts`}
@@ -54,7 +53,8 @@ export function ChecksList({
               <ChevronRightIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
             </CollapsibleTrigger>
             <CollapsibleContent className="space-y-2 border-t px-3 py-2.5 text-xs">
-              {!r && <p className="text-muted-foreground">Not run yet. Use Run checks to test with the simulator.</p>}
+              <p className="font-mono text-[11px] text-muted-foreground">{describe(check)}</p>
+              {!r && <p className="text-muted-foreground">Not checked yet. Click Check Results below.</p>}
               {r && <p>{r.message}</p>}
               {r?.diagnosis && (
                 <div className="flex gap-2 rounded-md bg-background p-2">

@@ -1,14 +1,14 @@
-import { ArrowLeftIcon, GlobeIcon, NetworkIcon, PlusIcon, TerminalSquareIcon, Trash2Icon, WifiIcon } from 'lucide-react'
+import { ArrowLeftIcon, GlobeIcon, Loader2Icon, NetworkIcon, PlusIcon, TerminalSquareIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { classfulMask, renameDevice, updateDevice } from '@/lib/topology'
+import { api } from '@/lib/api'
+import { renameDevice, updateDevice } from '@/lib/topology'
 import type { HostIp } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useDevices } from './DeviceContext'
-import { CommitInput, Section, Toggle } from './fields'
+import { AddressPair, CommitInput, Row, Toggle } from './fields'
 import { Terminal } from './Terminal'
 
 const COMMON_SERVICES = [
@@ -20,83 +20,62 @@ const COMMON_SERVICES = [
   { port: 53, label: 'DNS' },
 ]
 
-function useHost(device: string) {
-  const ctx = useDevices()
-  const dev = ctx.topology.devices[device]
-  const setIp = (patch: Partial<HostIp>) => {
-    const d = ctx.getTopology().devices[device]
-    if (!d?.host) return
-    ctx.setTopology(updateDevice(ctx.getTopology(), device, { host: { ...d.host, ip: { ...d.host.ip, ...patch } } }))
-  }
-  return { ctx, dev, setIp }
-}
-
 export function HostConfig({ device }: { device: string }) {
-  const { ctx, dev, setIp } = useHost(device)
+  const ctx = useDevices()
+  const host = ctx.topology.devices[device]?.host
   const [custom, setCustom] = useState('')
-  if (!dev?.host) return null
-  const services = dev.host.services
+  if (!host) return null
+  const services = host.services
   const setServices = (next: { proto: 'tcp'; port: number }[]) =>
-    ctx.setTopology(updateDevice(ctx.getTopology(), device, { host: { ...dev.host!, services: next } }))
+    ctx.setTopology(updateDevice(ctx.getTopology(), device, { host: { ...host, services: next } }))
+  const rename = (v: string) => {
+    if (!v) return
+    try {
+      ctx.setTopology(renameDevice(ctx.getTopology(), device, v))
+      ctx.renameTerminal(device, v)
+      ctx.onRenamed(device, v)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
 
   return (
-    <div className="space-y-5 p-4">
-      <Section title="Global settings">
-        <div className="grid grid-cols-[110px_1fr] items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Display name</span>
-          <CommitInput
-            value={device}
-            ariaLabel="Display name"
-            className="max-w-48"
-            onCommit={(v) => {
-              try {
-                ctx.setTopology(renameDevice(ctx.getTopology(), device, v))
-                ctx.renameTerminal(device, v)
-                ctx.onRenamed(device, v)
-              } catch (e) {
-                toast.error((e as Error).message)
-              }
-            }}
-          />
-          <span className="text-muted-foreground">Default gateway</span>
-          <CommitInput value={dev.host.ip.gateway} ariaLabel="Gateway" className="max-w-48 font-mono" onCommit={(v) => setIp({ gateway: v })} />
-          <span className="text-muted-foreground">DNS server</span>
-          <CommitInput value={dev.host.ip.dns} ariaLabel="DNS server" className="max-w-48 font-mono" onCommit={(v) => setIp({ dns: v })} />
+    <div className="space-y-6 p-5">
+      <Row label="Name">
+        <CommitInput value={device} ariaLabel="Name" className="max-w-52" onCommit={rename} />
+      </Row>
+      <div className="space-y-2">
+        <h3 className="text-sm font-semibold">Services</h3>
+        <p className="text-xs text-slate-500">TCP ports other devices can connect to.</p>
+        <div className="grid grid-cols-2 gap-x-8">
+          {COMMON_SERVICES.map((s) => (
+            <label key={s.port} className="flex items-center gap-3 border-b border-slate-100 py-1.5 text-sm">
+              <Toggle
+                on={services.some((x) => x.port === s.port)}
+                label={`${s.label} on`}
+                onChange={(v) => setServices(v ? [...services, { proto: 'tcp', port: s.port }] : services.filter((x) => x.port !== s.port))}
+              />
+              {s.label}
+              <span className="ml-auto text-xs text-slate-500">port {s.port}</span>
+            </label>
+          ))}
         </div>
-      </Section>
-      <Section title={dev.type === 'server' ? 'Services (listening TCP ports)' : 'Listening TCP ports'}>
-        <div className="grid grid-cols-3 gap-2">
-          {COMMON_SERVICES.map((s) => {
-            const on = services.some((x) => x.port === s.port)
-            return (
-              <label key={s.port} className="flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs">
-                <Toggle
-                  on={on}
-                  label={`${s.label} on`}
-                  onChange={(v) => setServices(v ? [...services, { proto: 'tcp', port: s.port }] : services.filter((x) => x.port !== s.port))}
-                />
-                <span className="font-medium">{s.label}</span>
-                <span className="ml-auto font-mono text-muted-foreground">{s.port}</span>
-              </label>
-            )
-          })}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2 pt-1">
           {services
             .filter((s) => !COMMON_SERVICES.some((c) => c.port === s.port))
             .map((s) => (
-              <span key={s.port} className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs">
-                tcp/{s.port}
+              <span key={s.port} className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs">
+                port {s.port}
                 <button aria-label={`Remove port ${s.port}`} onClick={() => setServices(services.filter((x) => x.port !== s.port))}>
                   <Trash2Icon className="size-3" />
                 </button>
               </span>
             ))}
-          <Input className="h-7 w-28 text-xs" placeholder="Other port" value={custom} onChange={(e) => setCustom(e.target.value)} />
+          <Input className="h-8 w-28" placeholder="Other port" aria-label="Other port" value={custom} onChange={(e) => setCustom(e.target.value)} />
           <Button
-            size="xs"
+            size="sm"
             variant="outline"
-            disabled={!/^\d+$/.test(custom) || Number(custom) > 65535}
+            disabled={!/^\d+$/.test(custom) || Number(custom) < 1 || Number(custom) > 65535}
             onClick={() => {
               if (!services.some((s) => s.port === Number(custom))) setServices([...services, { proto: 'tcp', port: Number(custom) }])
               setCustom('')
@@ -105,104 +84,151 @@ export function HostConfig({ device }: { device: string }) {
             <PlusIcon /> Add
           </Button>
         </div>
-      </Section>
+      </div>
     </div>
   )
 }
 
-type DesktopApp = 'home' | 'ipconfig' | 'cmd'
+const APPS = [
+  { id: 'ip', label: 'IP Configuration', icon: NetworkIcon },
+  { id: 'cmd', label: 'Command Prompt', icon: TerminalSquareIcon },
+  { id: 'web', label: 'Web Browser', icon: GlobeIcon },
+] as const
+type AppId = (typeof APPS)[number]['id']
 
 export function HostDesktop({ device }: { device: string }) {
-  const [app, setApp] = useState<DesktopApp>('home')
-  if (app === 'cmd') {
+  const [open, setOpen] = useState<AppId | null>(null)
+  const app = APPS.find((a) => a.id === open)
+  if (!app)
     return (
-      <div className="flex h-full min-h-0 flex-col">
-        <AppBar title="Command Prompt" onBack={() => setApp('home')} />
-        <div className="min-h-0 flex-1">
-          <Terminal device={device} />
-        </div>
+      <div className="flex gap-3 p-6">
+        {APPS.map((a) => (
+          <button key={a.id} onClick={() => setOpen(a.id)} className="flex w-36 flex-col items-center gap-2.5 rounded-lg p-3 text-center text-sm font-medium hover:bg-slate-100">
+            <span className="flex size-14 items-center justify-center rounded-lg bg-sky-700 text-white">
+              <a.icon className="size-7" />
+            </span>
+            {a.label}
+          </button>
+        ))}
       </div>
     )
-  }
-  if (app === 'ipconfig') {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <AppBar title="IP Configuration" onBack={() => setApp('home')} />
-        <IpConfiguration device={device} />
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center gap-2 border-b bg-slate-50 px-2 py-1.5">
+        <Button variant="ghost" size="xs" onClick={() => setOpen(null)}>
+          <ArrowLeftIcon /> Desktop
+        </Button>
+        <span className="text-sm font-semibold">{app.label}</span>
       </div>
-    )
-  }
-  const tiles = [
-    { id: 'ipconfig' as const, label: 'IP Configuration', icon: NetworkIcon, enabled: true },
-    { id: 'cmd' as const, label: 'Command Prompt', icon: TerminalSquareIcon, enabled: true },
-    { id: 'home' as const, label: 'Web Browser', icon: GlobeIcon, enabled: false },
-    { id: 'home' as const, label: 'PC Wireless', icon: WifiIcon, enabled: false },
-  ]
-  return (
-    <div className="grid grid-cols-4 gap-4 p-6">
-      {tiles.map((t) => (
-        <button
-          key={t.label}
-          disabled={!t.enabled}
-          onClick={() => setApp(t.id)}
-          className="flex flex-col items-center gap-2 rounded-lg p-3 text-center text-xs font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
-          title={t.enabled ? t.label : 'Coming in a later version'}
-        >
-          <span className={cn('flex size-14 items-center justify-center rounded-xl text-white shadow', t.enabled ? 'bg-sky-600' : 'bg-slate-400')}>
-            <t.icon className="size-7" />
-          </span>
-          {t.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function AppBar({ title, onBack }: { title: string; onBack: () => void }) {
-  return (
-    <div className="flex items-center gap-2 border-b bg-muted/40 px-2 py-1.5">
-      <Button variant="ghost" size="icon-xs" onClick={onBack} aria-label="Back to desktop">
-        <ArrowLeftIcon />
-      </Button>
-      <span className="text-sm font-semibold">{title}</span>
+      <div className="min-h-0 flex-1 overflow-auto">
+        {open === 'ip' && <IpConfiguration device={device} />}
+        {open === 'cmd' && <Terminal device={device} />}
+        {open === 'web' && <WebBrowser device={device} />}
+      </div>
     </div>
   )
 }
 
 function IpConfiguration({ device }: { device: string }) {
-  const { dev, setIp } = useHost(device)
-  if (!dev?.host) return null
-  const ip = dev.host.ip
-  const row = (label: string, key: keyof HostIp, placeholder: string) => (
-    <div className="grid grid-cols-[140px_1fr] items-center gap-3">
-      <Label className="text-xs">{label}</Label>
+  const ctx = useDevices()
+  const host = ctx.topology.devices[device]?.host
+  if (!host) return null
+  const set = (patch: Partial<HostIp>) => {
+    const now = ctx.getTopology().devices[device]?.host
+    if (now) ctx.setTopology(updateDevice(ctx.getTopology(), device, { host: { ...now, ip: { ...now.ip, ...patch } } }))
+  }
+  const dhcp = host.ip.dhcp
+  const lease = ctx.leases[device]
+  const failed = ctx.issues.find((i) => i.code === 'dhcp-failed' && i.path === `devices.${device}`)
+  const shown = dhcp ? lease : host.ip
+  const row = (label: string, key: 'gateway' | 'dns') => (
+    <Row label={label}>
       <CommitInput
-        value={ip[key]}
-        placeholder={placeholder}
+        value={shown?.[key] ?? ''}
         ariaLabel={label}
-        className="h-8 max-w-60 font-mono text-sm"
-        onCommit={(v) => setIp(key === 'address' && v && !ip.mask ? { address: v, mask: classfulMask(v) } : { [key]: v })}
+        disabled={dhcp}
+        className="max-w-52 font-mono"
+        onCommit={(v) => set({ [key]: v })}
       />
-    </div>
+    </Row>
   )
   return (
-    <div className="space-y-4 p-5">
-      <div className="flex items-center gap-6 text-sm">
-        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">IP configuration</span>
-        <label className="flex items-center gap-1.5 text-muted-foreground" title="DHCP is coming in a later version">
-          <input type="radio" disabled /> DHCP
-        </label>
-        <label className="flex items-center gap-1.5">
-          <input type="radio" checked readOnly /> Static
-        </label>
+    <div className="space-y-3 p-5">
+      <div className="flex items-center gap-6 pb-1 text-sm">
+        {[true, false].map((v) => (
+          <label key={String(v)} className="flex items-center gap-2">
+            <input type="radio" name={`ip-mode-${device}`} checked={dhcp === v} onChange={() => set({ dhcp: v })} /> {v ? 'DHCP' : 'Static'}
+          </label>
+        ))}
+        {dhcp && (
+          <span className={cn('flex items-center gap-1.5 text-xs', lease ? 'text-emerald-700' : failed ? 'text-red-700' : 'text-slate-500')}>
+            {lease ? 'DHCP request successful.' : failed ? failed.message.replace(`${device}: `, '') : <><Loader2Icon className="size-3 animate-spin" /> Requesting an address</>}
+          </span>
+        )}
       </div>
-      {row('IPv4 Address', 'address', '10.0.1.10')}
-      {row('Subnet Mask', 'mask', '255.255.255.0')}
-      {row('Default Gateway', 'gateway', '10.0.1.1')}
-      {row('DNS Server', 'dns', '0.0.0.0')}
-      <p className="text-xs text-muted-foreground">
-        Tip: like Packet Tracer, leaving the address field fills in the default (classful) mask; change it if your subnet is different.
-      </p>
+      <AddressPair
+        name={device}
+        ip={shown?.address ?? ''}
+        mask={shown?.mask ?? ''}
+        ipLabel="IPv4 address"
+        maskLabel="Subnet mask"
+        disabled={dhcp}
+        onCommit={(address, mask) => set({ address, mask: address ? mask : '' })}
+      />
+      {row('Default gateway', 'gateway')}
+      {row('DNS server', 'dns')}
+    </div>
+  )
+}
+
+type Page = { url: string; ok: boolean; title: string; text: string }
+
+function WebBrowser({ device }: { device: string }) {
+  const ctx = useDevices()
+  const [url, setUrl] = useState('http://')
+  const [page, setPage] = useState<Page | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    const m = url.trim().match(/^(?:(https?):\/\/)?([^/:\s]+)(?::(\d+))?/i)
+    if (!m) return setPage({ url, ok: false, title: 'Invalid address', text: 'Type an address such as http://10.0.3.10' })
+    const port = m[3] ? Number(m[3]) : m[1]?.toLowerCase() === 'https' ? 443 : 80
+    setBusy(true)
+    try {
+      const r = await api.pdu({ sessionId: ctx.sessionId, topology: ctx.getTopology(), from: device, to: m[2], proto: 'tcp', port })
+      const server = Object.keys(ctx.getTopology().devices).find((d) => r.path[r.path.length - 1] === d) ?? m[2]
+      setPage(
+        r.ok
+          ? { url, ok: true, title: `Welcome to ${server}`, text: `This page was served by ${r.destination} on port ${port}.` }
+          : r.status === 'refused'
+            ? { url, ok: false, title: 'Connection refused', text: `${r.destination} can be reached, but nothing is listening on port ${port}.` }
+            : { url, ok: false, title: 'Request timed out', text: `No answer from ${r.destination} on port ${port}.` },
+      )
+    } catch (e) {
+      setPage({ url, ok: false, title: 'Host not found', text: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex h-full flex-col">
+      <form
+        className="flex gap-2 border-b p-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          go()
+        }}
+      >
+        <Input className="h-8 flex-1 font-mono text-sm" aria-label="URL" value={url} onChange={(e) => setUrl(e.target.value)} autoFocus />
+        <Button type="submit" size="sm" disabled={busy}>
+          Go
+        </Button>
+      </form>
+      {page && (
+        <div className="p-8">
+          <h3 className={cn('text-xl font-semibold', !page.ok && 'text-slate-500')}>{page.title}</h3>
+          <p className="mt-1 text-sm text-slate-600">{page.text}</p>
+        </div>
+      )}
     </div>
   )
 }

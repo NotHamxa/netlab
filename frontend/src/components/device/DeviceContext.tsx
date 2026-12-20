@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from 'react'
 import { api } from '@/lib/api'
 import { bootBanner, initialPrompt, normalize } from '@/lib/topology'
-import type { ConsoleState, Topology } from '@/lib/types'
+import type { ConsoleState, Issue, Leases, Topology } from '@/lib/types'
 
 export type TermLine = { text: string; kind: 'out' | 'cmd' }
 export type TermState = { lines: TermLine[]; prompt: string; state: ConsoleState; history: string[] }
@@ -9,7 +9,8 @@ export type TermState = { lines: TermLine[]; prompt: string; state: ConsoleState
 type Ctx = {
   sessionId: string
   topology: Topology
-  readOnly: boolean
+  leases: Leases
+  issues: Issue[]
   setTopology: (t: Topology) => void
   getTopology: () => Topology
   terminal: (device: string) => TermState
@@ -17,6 +18,8 @@ type Ctx = {
   equivalent: (device: string) => string[]
   /** Run IOS commands on a router/switch starting in global config mode (what the Config tab does). */
   runCommands: (device: string, commands: string[]) => Promise<{ device: string; outputs: string[] }>
+  /** Run one thing at a time: each command needs the network the previous one left behind. */
+  inTurn: <T>(job: () => Promise<T>) => Promise<T>
   onRenamed: (from: string, to: string) => void
 }
 
@@ -30,12 +33,16 @@ export function useDevices(): Ctx {
 
 export function DeviceProvider({
   topology,
+  leases,
+  issues,
   onChange,
   onRenamed,
   sessionId,
   children,
 }: {
   topology: Topology
+  leases: Leases
+  issues: Issue[]
   onChange: (t: Topology) => void
   onRenamed: (from: string, to: string) => void
   sessionId: string
@@ -83,8 +90,15 @@ export function DeviceProvider({
     return list
   }, [])
 
+  const queue = useRef<Promise<unknown>>(Promise.resolve())
+  const inTurn = useCallback(<T,>(job: () => Promise<T>) => {
+    const next = queue.current.then(job)
+    queue.current = next.catch(() => {})
+    return next
+  }, [])
+
   const runCommands = useCallback(
-    async (device: string, commands: string[]) => {
+    (device: string, commands: string[]) => inTurn(async () => {
       let topo = topoRef.current
       let state: ConsoleState = { mode: 'config' }
       let dev = device
@@ -103,24 +117,26 @@ export function DeviceProvider({
       }
       setTopology(topo)
       return { device: dev, outputs }
-    },
-    [sessionId, equivalent, renameTerminal, onRenamed, setTopology],
+    }),
+    [inTurn, sessionId, equivalent, renameTerminal, onRenamed, setTopology],
   )
 
   const value = useMemo<Ctx>(
     () => ({
       sessionId,
       topology,
-      readOnly: false,
+      leases,
+      issues,
       setTopology,
       getTopology: () => topoRef.current,
       terminal,
       renameTerminal,
       equivalent,
       runCommands,
+      inTurn,
       onRenamed,
     }),
-    [sessionId, topology, setTopology, terminal, renameTerminal, equivalent, runCommands, onRenamed],
+    [sessionId, topology, leases, issues, setTopology, terminal, renameTerminal, equivalent, runCommands, inTurn, onRenamed],
   )
   return <DeviceCtx.Provider value={value}>{children}</DeviceCtx.Provider>
 }

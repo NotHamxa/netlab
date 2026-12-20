@@ -4,26 +4,24 @@ title: "Lab 4: VLANs and router-on-a-stick"
 summary: Split one switch into two VLANs, trunk it to a router and route between the VLANs with sub-interfaces.
 difficulty: hard
 description: |
-  One switch **S1** connects four PCs. Sales and Engineering must be in separate broadcast domains,
-  but still able to reach each other through router **R1** (router-on-a-stick).
+  One switch **S1** connects four PCs. Sales and Engineering must be in separate VLANs, but still
+  able to reach each other through router **R1**. One cable carries both VLANs to the router:
+  this is called router-on-a-stick.
 
-  | VLAN | Name | Ports | Subnet | Gateway (R1) |
+  | VLAN | Name | Switch ports | Subnet | Gateway on R1 |
   |---|---|---|---|---|
   | 10 | SALES | Fa0/1, Fa0/2 | 10.0.10.0/24 | Gi0/0.10 `10.0.10.1` |
   | 20 | ENG | Fa0/3, Fa0/4 | 10.0.20.0/24 | Gi0/0.20 `10.0.20.1` |
 
-  The PCs are already addressed. **Tasks**
-  1. On **S1**: create VLANs 10 and 20 (`vlan 10`, `name SALES`, ...), put the ports in them
-     (`interface range fa0/1 - 2`, `switchport mode access`, `switchport access vlan 10`, ...)
-     and make **Gi0/1** (towards R1) a trunk (`switchport mode trunk`).
-  2. On **R1**: `no shutdown` on Gi0/0, then create the sub-interfaces:
-     ```
-     interface g0/0.10
-      encapsulation dot1Q 10
-      ip address 10.0.10.1 255.255.255.0
-     ```
-     and the same for VLAN 20.
-  3. Check with `show vlan brief`, `show interfaces trunk`, `show mac address-table` and pings.
+  The PCs are already addressed.
+
+  **Tasks**
+  1. On **S1**: create both VLANs, put the PC ports in the right one (access mode) and make
+     **Gi0/1**, the port to R1, a **trunk**.
+  2. On **R1**: turn on Gi0/0 and create one sub-interface per VLAN, with 802.1Q encapsulation
+     and the gateway address.
+  3. Check with `show vlan brief`, `show interfaces trunk` and pings. Switch to *Simulation* to see
+     the VLAN tag on the trunk.
 requirements:
   devices: { PC1: pc, PC2: pc, PC3: pc, PC4: pc, S1: switch, R1: router }
 starterTopology: |
@@ -59,7 +57,7 @@ checks:
   - { id: v20-a, type: vlan, title: "S1 Fa0/3 is an access port in VLAN 20", device: S1, port: Fa0/3, vlan: 20, points: 3 }
   - { id: v20-b, type: vlan, title: "S1 Fa0/4 is an access port in VLAN 20", device: S1, port: Fa0/4, vlan: 20, points: 3 }
   - { id: trunk, type: vlan, title: "S1 Gi0/1 is a trunk", device: S1, port: Gi0/1, mode: trunk, points: 5,
-      hint: "The link to the router must carry both VLANs: 'switchport mode trunk'." }
+      hint: "The link to the router must carry both VLANs, which an access port cannot do." }
   - { id: sub10, type: interface, title: "R1 Gi0/0.10 is 10.0.10.1/24 and up", device: R1, port: Gi0/0.10, ip: 10.0.10.1/24, points: 5,
       hint: "Sub-interfaces need 'encapsulation dot1Q 10' before the IP address, and the physical Gi0/0 needs 'no shutdown'." }
   - { id: sub20, type: interface, title: "R1 Gi0/0.20 is 10.0.20.1/24 and up", device: R1, port: Gi0/0.20, ip: 10.0.20.1/24, points: 5 }

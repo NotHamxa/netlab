@@ -32,6 +32,8 @@ def solved(lab_id: str, skip_devices: tuple[str, ...] = ()) -> Topology:
     for name, (ip, mask, gw) in (sol.get("hosts") or {}).items():
         h = topo.devices[name].host.ip
         h.address, h.mask, h.gateway = ip, mask, gw
+    for name in sol.get("dhcp") or []:
+        topo.devices[name].host.ip.dhcp = True
     for device, script in (sol.get("cli") or {}).items():
         if device not in skip_devices:
             type_commands(topo, device, script, session_id=f"sol-{lab_id}")

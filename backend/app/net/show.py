@@ -5,7 +5,8 @@ from __future__ import annotations
 from ipaddress import IPv4Network
 
 from app.net import acl as acllib
-from app.net.addr import cisco_mac, mask_to_prefix, parent_iface, short_iface
+from app.net import dhcp, ospf
+from app.net.addr import cisco_mac, mask_to_prefix, network_of, parent_iface, parse_ip, short_iface
 from app.net.engine import Network, vlan_allowed
 from app.net.model import RESERVED_VLANS
 
@@ -72,6 +73,8 @@ def ip_route(net: Network, device: str) -> str:
     def line(r: dict, pad: str) -> str:
         if r["code"] in ("C", "L"):
             return f"{r['code']}{pad}{r['net']} is directly connected, {r['iface']}"
+        if r["code"].startswith("O"):
+            return f"{r['code']:<{1 + len(pad)}}{r['net']} [110/{r['metric']}] via {r['via']}, 00:00:10, {r['iface']}"
         return f"{r['code']}{pad}{r['net']} [1/0] via {r['via']}"
 
     for major in sorted(groups, key=lambda n: int(n.network_address)):
@@ -86,8 +89,97 @@ def ip_route(net: Network, device: str) -> str:
             out.append(f"     {major.network_address}/{next(iter(masks))} is subnetted, {len(entries)} subnets")
         out.extend(line(r, "       ") for r in entries)
     if default:
-        out.append(f"S*   0.0.0.0/0 [1/0] via {default['via']}")
+        out.append(f"S*   0.0.0.0/0 [1/0] via {default['via']}" if default["code"] == "S"
+                   else f"O*E2 0.0.0.0/0 [110/{default['metric']}] via {default['via']}, 00:00:10, {default['iface']}")
     return "\n".join(out)
+
+
+def ip_interface(net: Network, device: str, only: str | None = None) -> str:
+    out = []
+    for name, cfg in sorted(net.devices[device].router.interfaces.items(), key=lambda kv: (parent_iface(kv[0]), kv[0])):
+        if only and name != only:
+            continue
+        st, proto = _status(net, device, parent_iface(name), name if "." in name else None)
+        out.append(f"{name} is {st}, line protocol is {proto}")
+        if not cfg.ip:
+            out.append("  Internet protocol processing disabled")
+            continue
+        out += [f"  Internet address is {cfg.ip}/{mask_to_prefix(cfg.mask)}", "  Broadcast address is 255.255.255.255",
+                f"  Helper address is {cfg.helper or 'not set'}",
+                f"  Outgoing access list is {cfg.acl_out or 'not set'}", f"  Inbound  access list is {cfg.acl_in or 'not set'}"]
+    return "\n".join(out)
+
+
+# --- DHCP -----------------------------------------------------------------------------
+def dhcp_binding(net: Network, device: str) -> str:
+    out = [f"{'IP address':<17}{'Client-ID/':<24}{'Lease expiration':<24}Type", f"{'':<17}Hardware address"]
+    for host, lease in dhcp.bindings(net, device):
+        mac = cisco_mac(net.mac[(host, net.devices[host].ports[0])])
+        out.append(f"{lease.address:<17}{mac:<24}{'--':<24}Automatic")
+    return "\n".join(out)
+
+
+def dhcp_pool(net: Network, device: str) -> str:
+    out = []
+    for name, pool in net.devices[device].router.dhcp_pools.items():
+        subnet = network_of(pool.network, pool.mask)
+        out += [f"Pool {name} :", f" Network          : {subnet or 'not set'}", f" Default router   : {pool.default_router or 'not set'}",
+                f" DNS server       : {pool.dns or 'not set'}"]
+        if subnet is not None:
+            leased = sum(parse_ip(lease.address) in subnet for _, lease in dhcp.bindings(net, device))
+            out += [f" Total addresses  : {max(subnet.num_addresses - 2, 0)}", f" Leased addresses : {leased}"]
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
+# --- OSPF -----------------------------------------------------------------------------
+def _roles(net: Network, device: str, others: list[str]) -> dict[str, str]:
+    """DR, BDR and DROTHER on one segment: the highest router ID wins, everyone has priority 1."""
+    ranked = sorted([device, *others], key=lambda d: int(parse_ip(ospf.router_id(net, d)) or 0), reverse=True)
+    return {d: ("DR", "BDR")[n] if n < 2 else "DROTHER" for n, d in enumerate(ranked)}
+
+
+def ospf_neighbor(net: Network, device: str) -> str:
+    group = ospf.neighbors(net, device)
+    out = ["", f"{'Neighbor ID':<16}{'Pri':<6}{'State':<16}{'Dead Time':<12}{'Address':<16}Interface"]
+    for mine, other, theirs in group:
+        role = _roles(net, device, [o for m, o, _ in group if m.l3.name == mine.l3.name])[other]
+        out.append(f"{ospf.router_id(net, other):<16}{'1':<6}{'FULL/' + role:<16}{'00:00:35':<12}{str(theirs.l3.ip):<16}{mine.l3.name}")
+    return "\n".join(out)
+
+
+def ospf_interface(net: Network, device: str) -> str:
+    group = ospf.neighbors(net, device)
+    out = []
+    for i in ospf.interfaces(net, device):
+        count = sum(a.l3.name == i.l3.name for a, _, _ in group)
+        out += [f"{i.l3.name} is up, line protocol is up", f"  Internet address is {i.l3.ip}/{i.l3.network.prefixlen}, Area {i.area}",
+                f"  Process ID {net.devices[device].router.ospf.process_id}, Router ID {ospf.router_id(net, device)}, Network Type BROADCAST, Cost: {i.cost}",
+                "  No Hellos (Passive interface)" if i.passive else "  Timer intervals configured, Hello 10, Dead 40, Wait 40, Retransmit 5",
+                f"  Neighbor Count is {count}, Adjacent neighbor count is {count}"]
+    return "\n".join(out)
+
+
+def ospf_summary(net: Network, device: str) -> str:
+    areas: dict[int, int] = {}
+    for i in ospf.interfaces(net, device):
+        areas[i.area] = areas.get(i.area, 0) + 1
+    out = [f' Routing Process "ospf {net.devices[device].router.ospf.process_id}" with ID {ospf.router_id(net, device)}',
+           f" Number of areas in this router is {len(areas)}. {len(areas)} normal 0 stub 0 nssa"]
+    for area, n in sorted(areas.items()):
+        out += [f"    Area {'BACKBONE(0)' if area == 0 else area}", f"        Number of interfaces in this area is {n}"]
+    return "\n".join(out)
+
+
+def ip_protocols(net: Network, device: str) -> str:
+    proc = net.devices[device].router.ospf
+    if proc is None:
+        return ""
+    out = ["", f'Routing Protocol is "ospf {proc.process_id}"', f"  Router ID {ospf.router_id(net, device)}", "  Maximum path: 4", "  Routing for Networks:"]
+    out += [f"    {n.network} {n.wildcard} area {n.area}" for n in proc.networks]
+    if proc.passive:
+        out += ["  Passive Interface(s):"] + [f"    {p}" for p in proc.passive]
+    return "\n".join(out + ["  Distance: (default is 110)"])
 
 
 def access_lists(net: Network, device: str, only: str | None = None) -> str:
@@ -216,6 +308,18 @@ def running_config(net: Network, device: str) -> str:
     body = ["!", "version 15.1" if dev.type == "router" else "version 15.0", "no service timestamps log datetime msec",
             "no service timestamps debug datetime msec", "no service password-encryption", "!", f"hostname {device}", "!"]
     if dev.type == "router":
+        for x in dev.router.dhcp_excluded:
+            body.append(f"ip dhcp excluded-address {x.start}" + (f" {x.end}" if x.end != x.start else ""))
+        for name, pool in dev.router.dhcp_pools.items():
+            body.append(f"ip dhcp pool {name}")
+            if pool.network:
+                body.append(f" network {pool.network} {pool.mask}")
+            if pool.default_router:
+                body.append(f" default-router {pool.default_router}")
+            if pool.dns:
+                body.append(f" dns-server {pool.dns}")
+        if dev.router.dhcp_excluded or dev.router.dhcp_pools:
+            body.append("!")
         for name in sorted(dev.router.interfaces, key=lambda n: (parent_iface(n), n)):
             cfg = dev.router.interfaces[name]
             body.append(f"interface {name}")
@@ -224,6 +328,10 @@ def running_config(net: Network, device: str) -> str:
             if cfg.vlan is not None:
                 body.append(f" encapsulation dot1Q {cfg.vlan}")
             body.append(f" ip address {cfg.ip} {cfg.mask}" if cfg.ip else " no ip address")
+            if cfg.helper:
+                body.append(f" ip helper-address {cfg.helper}")
+            if cfg.ospf_cost:
+                body.append(f" ip ospf cost {cfg.ospf_cost}")
             if cfg.acl_in:
                 body.append(f" ip access-group {cfg.acl_in} in")
             if cfg.acl_out:
@@ -232,6 +340,15 @@ def running_config(net: Network, device: str) -> str:
                 body += [" duplex auto", " speed auto"]
             if cfg.shutdown:
                 body.append(" shutdown")
+            body.append("!")
+        if dev.router.ospf:
+            o = dev.router.ospf
+            body.append(f"router ospf {o.process_id}")
+            body += [f" router-id {o.router_id}"] if o.router_id else []
+            body.append(" log-adjacency-changes")
+            body += [f" passive-interface {p}" for p in o.passive]
+            body += [f" network {n.network} {n.wildcard} area {n.area}" for n in o.networks]
+            body += [" default-information originate"] if o.default_originate else []
             body.append("!")
         body += ["ip classless"]
         body += [f"ip route {r.network} {r.mask} {r.next_hop}" for r in dev.router.routes]

@@ -63,6 +63,18 @@ export function useHealth(): Health | null {
   return health
 }
 
+/** A value with undo and redo. */
+export function useUndo<T>(initial: () => T) {
+  const [s, setS] = useState(() => ({ past: [] as T[], now: initial(), future: [] as T[] }))
+  const set = useCallback((next: T) => setS((h) => (next === h.now ? h : { past: [...h.past, h.now].slice(-100), now: next, future: [] })), [])
+  const undo = useCallback(
+    () => setS((h) => (h.past.length ? { past: h.past.slice(0, -1), now: h.past[h.past.length - 1], future: [h.now, ...h.future] } : h)),
+    [],
+  )
+  const redo = useCallback(() => setS((h) => (h.future.length ? { past: [...h.past, h.now], now: h.future[0], future: h.future.slice(1) } : h)), [])
+  return { value: s.now, set, undo, redo, canUndo: s.past.length > 0, canRedo: s.future.length > 0 }
+}
+
 /** Fetch helper for page data. */
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { data: T | null; error: string | null; reload: () => void } {
   const [data, setData] = useState<T | null>(null)
