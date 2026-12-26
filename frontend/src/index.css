@@ -132,3 +132,33 @@
     @apply font-sans;
     }
 }
+
+
+/* NETLAB cursor: a black arrow with rounded corners and a white outline (visible on the black terminal too).
+   Text fields keep the text cursor, and the cable, packet and place tools keep their crosshair. */
+:root {
+  --netlab-cursor: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='2.5%201.5%2020%2020'%3E%3Cpath%20d='M5.2%204.6%20Q5.2%203.2%206.15%204.22%20L14.72%2013.45%20Q15.6%2014.4%2014.3%2014.44%20L9.2%2014.6%20L6.2%2017.43%20Q5.2%2018.4%205.2%2017.0%20Z'%20fill='%23111111'%20stroke='%23ffffff'%20stroke-width='1.6'%20stroke-linejoin='round'/%3E%3C/svg%3E") 3 2, auto;
+}
+html, body, button, a, select, summary, label, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"],
+[role="menuitemradio"], [role="option"], [role="switch"], .cursor-pointer, .cursor-default,
+.react-flow .react-flow__pane:not(.dragging), .react-flow .react-flow__pane:not(.dragging)::before,
+.react-flow .react-flow__node:not(.dragging), .react-flow .react-flow__edge,
+.react-flow .react-flow__controls-button {
+  cursor: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='2.5%201.5%2020%2020'%3E%3Cpath%20d='M5.2%204.6%20Q5.2%203.2%206.15%204.22%20L14.72%2013.45%20Q15.6%2014.4%2014.3%2014.44%20L9.2%2014.6%20L6.2%2017.43%20Q5.2%2018.4%205.2%2017.0%20Z'%20fill='%23111111'%20stroke='%23ffffff'%20stroke-width='1.6'%20stroke-linejoin='round'/%3E%3C/svg%3E") 3 2, auto;
+  cursor: image-set(url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='2.5%201.5%2020%2020'%3E%3Cpath%20d='M5.2%204.6%20Q5.2%203.2%206.15%204.22%20L14.72%2013.45%20Q15.6%2014.4%2014.3%2014.44%20L9.2%2014.6%20L6.2%2017.43%20Q5.2%2018.4%205.2%2017.0%20Z'%20fill='%23111111'%20stroke='%23ffffff'%20stroke-width='1.6'%20stroke-linejoin='round'/%3E%3C/svg%3E") 1x, url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='48'%20height='48'%20viewBox='2.5%201.5%2020%2020'%3E%3Cpath%20d='M5.2%204.6%20Q5.2%203.2%206.15%204.22%20L14.72%2013.45%20Q15.6%2014.4%2014.3%2014.44%20L9.2%2014.6%20L6.2%2017.43%20Q5.2%2018.4%205.2%2017.0%20Z'%20fill='%23111111'%20stroke='%23ffffff'%20stroke-width='1.6'%20stroke-linejoin='round'/%3E%3C/svg%3E") 2x) 3 2, auto;
+}
+
+/* canvas tools: the cable, packet and place tools aim with a crosshair; the delete tool marks what a click removes.
+   React Flow covers the pane with a ::before layer that carries the pane's cursor, so both get it. */
+.netlab-tool-aim .react-flow__pane, .netlab-tool-aim .react-flow__pane::before, .netlab-tool-aim .react-flow__node {
+  cursor: crosshair !important;
+}
+.netlab-tool-delete .react-flow__pane, .netlab-tool-delete .react-flow__pane::before {
+  cursor: not-allowed !important;
+}
+.netlab-tool-delete .react-flow__node {
+  cursor: var(--netlab-cursor) !important;
+}
+.netlab-tool-delete .react-flow__node:hover {
+  opacity: 0.5;
+}

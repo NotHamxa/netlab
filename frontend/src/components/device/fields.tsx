@@ -101,7 +101,7 @@ export function useRun(device: string) {
   return async (commands: string[]) => {
     try {
       const { outputs } = await ctx.runCommands(device, commands)
-      const errors = outputs.filter((o) => o.trim().startsWith('%') || o.includes('Invalid input') || o.startsWith('Bad mask')).filter((o) => !/%(LINK|LINEPROTO|OSPF)-|Creating vlan/.test(o))
+      const errors = outputs.filter((o) => o.trim().startsWith('%') || o.includes('Invalid input') || o.startsWith('Bad mask')).filter((o) => !/%(LINK|LINEPROTO)-/.test(o))
       if (errors.length) toast.error(errors.map((e) => e.replace(/^\s*\^\n/, '')).join('\n'))
     } catch (e) {
       toast.error((e as Error).message)

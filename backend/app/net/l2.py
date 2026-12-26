@@ -1,29 +1,14 @@
-"""Broadcast domains: which router and host interfaces hear each other."""
+"""Broadcast domains: which router and host interfaces hear each other's broadcasts.
+
+A switch joins every device cabled to it into one broadcast domain; a router ends one. Used by DHCP (a DHCP
+request is a broadcast) and by the Docker grader (each broadcast domain becomes one Docker network).
+"""
 
 from __future__ import annotations
 
 
-def vlan_allowed(spec: str, vlan: int) -> bool:
-    spec = (spec or "all").strip().lower()
-    if spec in ("all", ""):
-        return True
-    if spec == "none":
-        return False
-    for part in spec.split(","):
-        part = part.strip()
-        if "-" in part:
-            a, b = part.split("-", 1)
-            if a.isdigit() and b.isdigit() and int(a) <= vlan <= int(b):
-                return True
-        elif part.isdigit() and int(part) == vlan:
-            return True
-    return False
-
-
 def l2_domains(net) -> dict[tuple[str, str], int]:
-    """Which router/host interfaces share a broadcast domain, following cables, switch VLANs and trunks
-    exactly like the simulator does. Returns {(device, interface): domain id}."""
-    topo = net.topo
+    """Returns {(device, interface): domain id} for every router or host interface that shares a domain."""
     parent: dict = {}
 
     def find(x):
@@ -36,42 +21,24 @@ def l2_domains(net) -> dict[tuple[str, str], int]:
     def union(a, b):
         parent[find(a)] = find(b)
 
-    def attach(device: str, port: str) -> dict:
-        """What this port puts on the wire: {None: untagged node, vlan: tagged node}."""
-        dev = topo.devices[device]
+    def node(device: str, port: str):
+        """What sits on this end of a cable: the whole switch, or one router/host interface."""
         if not net.admin_up(device, port):
-            return {}
-        if dev.type in ("pc", "server"):
-            return {None: ("ep", device, port)}
-        if dev.type == "router":
-            out = {None: ("ep", device, port)}
-            for name, cfg in dev.router.interfaces.items():
-                if name.startswith(port + ".") and cfg.vlan is not None and not cfg.shutdown:
-                    out[cfg.vlan] = ("ep", device, name)
-            return out
-        sw = dev.switch
-        sp = sw.ports[port]
-        if sp.mode == "access":
-            return {None: ("sw", device, sp.access_vlan)} if sp.access_vlan in sw.vlans else {}
-        out = {}
-        for vid in sw.vlans:
-            if vlan_allowed(sp.allowed_vlans, vid):
-                out[None if vid == sp.native_vlan else vid] = ("sw", device, vid)
-        return out
+            return None
+        return ("sw", device) if net.devices[device].type == "switch" else ("ep", device, port)
 
-    for link in topo.links:
-        if (link.a.device, link.a.port) not in net.mac or (link.b.device, link.b.port) not in net.mac:
+    for link in net.topo.links:
+        a, b = (link.a.device, link.a.port), (link.b.device, link.b.port)
+        if a not in net.mac or b not in net.mac:
             continue
-        a, b = attach(link.a.device, link.a.port), attach(link.b.device, link.b.port)
-        for tag, node in a.items():
-            if tag in b:
-                union(node, b[tag])
+        na, nb = node(*a), node(*b)
+        if na is not None and nb is not None:
+            union(na, nb)
     ids: dict = {}
     out: dict[tuple[str, str], int] = {}
-    for node in list(parent):
-        if node[0] == "ep":
-            root = find(node)
-            out[(node[1], node[2])] = ids.setdefault(root, len(ids))
+    for n in list(parent):
+        if n[0] == "ep":
+            out[(n[1], n[2])] = ids.setdefault(find(n), len(ids))
     # only keep domains with at least two interfaces in them
     counts: dict[int, int] = {}
     for d in out.values():

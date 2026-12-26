@@ -12,26 +12,26 @@ Plans: [docs/PLAN.md](docs/PLAN.md) (v1) and [docs/PLAN-v2-packet-tracer.md](doc
 - **Devices**: Router (Cisco 2911, Gi0/0-0/2), Switch (Cisco 2960, Fa0/1-24 + Gi0/1-2), PC, Server.
 - **Cabling**: Automatic picks free ports, Cable lets you choose them; link lights turn green when both ends are up
   (router interfaces start `shutdown`, like real IOS).
-- **Router / switch CLI**: user/privileged/config/interface/sub-interface/VLAN/ACL modes, abbreviations
+- **Router / switch CLI**: user/privileged/config/interface/DHCP-pool/ACL modes, abbreviations
   (`conf t`, `sh ip int br`, `no shut`), `?` help, `% Invalid input detected at '^' marker.`, `do`, link up/down
   messages, Tab completion, `| include/exclude/begin/section`, `show running-config`, `show ip route`, `show ip interface brief`, `show access-lists` (with match
-  counters), `show arp`, `show vlan brief`, `show mac address-table`, `show interfaces trunk`, `ping`, `traceroute`.
+  counters), `show arp`, `show mac address-table`, `show ip dhcp binding`, `ping`, `traceroute`.
 - **ACLs**: standard, extended and named; wildcard masks, `host`/`any`, `eq/neq/gt/lt/range`, `established`,
   implicit deny, `ip access-group ... in|out`.
-- **Switching**: MAC learning per VLAN, flooding, access/trunk ports, allowed/native VLANs, 802.1Q tags,
-  router-on-a-stick sub-interfaces (`encapsulation dot1Q`).
+- **Switching**: learning switches (MAC table, forwarding, flooding). VLANs are not simulated: everything cabled
+  to a switch is in one network.
 - **DHCP**: pools, excluded addresses and relay (`ip helper-address`) on routers, DHCP mode on PCs.
-- **OSPF**: `router ospf`, areas, cost, passive interfaces, router ID, `default-information originate`, neighbours,
-  rerouting when a link goes down. Static routes are supported too; RIP, EIGRP, NAT and STP are not.
+- **Routing**: connected, static and default routes. Dynamic routing (OSPF, RIP), VLANs, NAT and spanning tree are
+  not simulated, to keep the project at a two-person scope.
 - **PC Desktop**: IP Configuration (static or DHCP), Web Browser and Command Prompt (`ipconfig [/all] [/renew]`,
   `ping [-n]`, `tracert`, `arp -a/-d`, `telnet`, `ssh`).
 - **Config tabs**: GUI forms for routers/switches/hosts; every change runs the equivalent IOS commands and lists them.
 - **Realtime / Simulation mode**: send a ping with the Packet tool; Simulation mode steps through every frame with
   animated envelopes and an inspector (Ethernet, ARP, IPv4, ICMP/TCP, and the decision each device made).
-- **Grading**: interface, route, VLAN, ACL, ping, TCP and path checks with hints and automatic diagnosis
+- **Grading**: interface, route, ACL, ping, TCP and path checks with hints and automatic diagnosis
   ("R2: no route to 192.168.3.0", "denied by ACL 110 ... implicit deny"). Graded by the simulator or on Docker
-  (each switch VLAN becomes a Docker network; routers get real interfaces, routes and iptables ACLs, a BIRD daemon
-  for OSPF and dnsmasq for DHCP).
+  (everything cabled to the same switches becomes one Docker network; routers get real interfaces, routes,
+  iptables ACLs and dnsmasq for DHCP).
 
 ## Requirements
 - Python 3.12+ (tested on 3.14), Node 20+ (tested on 24)
@@ -70,10 +70,10 @@ backend/app/
   main.py                 API: labs, validate, console (CLI / Command Prompt), pdu (simulation), submissions
   assignment.py           lab + check schema
   net/model.py            devices, ports, configs, links
-  net/engine.py           packet engine: L1 links, ARP, switching/VLANs, routing, ICMP, TCP, ACLs, event log
+  net/engine.py           packet engine: L1 links, ARP, switching, routing, ICMP, TCP, ACLs, event log
   net/ios.py              IOS-style CLI       net/show.py   show commands + running-config
   net/pc.py               PC Command Prompt   net/acl.py    ACL parse/format/match
-  net/dhcp.py             DHCP leases         net/ospf.py   OSPF neighbours and routes
+  net/dhcp.py             DHCP leases
   net/l2.py               broadcast domains
   net/session.py          per-browser live network state (ARP/MAC tables, ACL counters)
   grader/                 validator, checks, engine (pipeline), docker_runner (real containers)

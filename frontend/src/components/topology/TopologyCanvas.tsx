@@ -283,8 +283,8 @@ function Canvas({
       ref={wrapper}
       className={cn(
         'relative h-full w-full',
-        ['cable', 'packet', 'place'].includes(tool.kind) && '[&_.react-flow__pane]:cursor-crosshair! [&_.react-flow__node]:cursor-crosshair!',
-        tool.kind === 'delete' && '[&_.react-flow__pane]:cursor-not-allowed! [&_.react-flow__node]:cursor-pointer! [&_.react-flow__node:hover]:opacity-50',
+        ['cable', 'packet', 'place'].includes(tool.kind) && 'netlab-tool-aim',
+        tool.kind === 'delete' && 'netlab-tool-delete',
         className,
       )}
       onDragOver={(e) => {
@@ -373,13 +373,13 @@ function DeviceCard({ topology, leases, issues, device, x, y, box }: {
   const d = topology.devices[device]
   const names = d.router ? Object.keys(d.router.interfaces).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : PORTS[d.type]
   const rows = names.flatMap((port) => {
-    const phys = port.split('.')[0]
+    const phys = port
     const peer = peerOf(topology, device, phys)
     if (d.switch && !peer) return []
     const up = !!peer && adminUp(topology, device, phys) && adminUp(topology, peer.device, peer.port) && !(d.router?.interfaces[port]?.shutdown ?? false)
     const ip = d.router ? d.router.interfaces[port] : d.host?.ip.dhcp ? leases[device] : d.host?.ip
     const sp = d.switch?.ports[port]
-    const detail = sp ? (sp.mode === 'trunk' ? 'trunk' : `VLAN ${sp.accessVlan}`) : null
+    const detail = sp ? (sp.description || 'switch port') : null
     const address = ip && ('address' in ip ? ip.address : ip.ip)
     return [{ port, up, text: detail ?? (address ? `${address}${maskSuffix(ip!.mask)}` : 'no IP'), peer: peer?.device ?? '' }]
   })

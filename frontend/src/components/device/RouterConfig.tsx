@@ -59,18 +59,15 @@ export function RouterConfig({ device }: { device: string }) {
   if (!r) return null
 
   const names = Object.keys(r.interfaces).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-  const physical = names.filter((n) => !n.includes('.'))
   const acls = Object.keys(r.acls)
   const isUp = (n: string) => {
-    const phys = n.split('.')[0]
-    const peer = peerOf(topo, device, phys)
-    return !r.interfaces[n].shutdown && !!peer && adminUp(topo, device, phys) && adminUp(topo, peer.device, peer.port)
+    const peer = peerOf(topo, device, n)
+    return !r.interfaces[n].shutdown && !!peer && adminUp(topo, device, n) && adminUp(topo, peer.device, peer.port)
   }
 
   const interfacePage = (n: string): Page => {
     const i = r.interfaces[n]
-    const sub = n.includes('.')
-    const peer = peerOf(topo, device, n.split('.')[0])
+    const peer = peerOf(topo, device, n)
     const setIp = (ip: string, mask: string) => run([`interface ${n}`, ip ? `ip address ${ip} ${mask}` : 'no ip address', 'exit'])
     return {
       id: n,
@@ -78,7 +75,7 @@ export function RouterConfig({ device }: { device: string }) {
       on: isUp(n),
       render: () => (
         <div className="space-y-3">
-          <Note>{sub ? `Sub-interface for VLAN ${i.vlan ?? '?'} on ${shortPort(n.split('.')[0])}.` : peer ? `Connected to ${peer.device} ${shortPort(peer.port)}.` : 'No cable connected.'}</Note>
+          <Note>{peer ? `Connected to ${peer.device} ${shortPort(peer.port)}.` : 'No cable connected.'}</Note>
           <Row label="Port status">
             <Toggle on={!i.shutdown} label={`${n} on`} onChange={(on) => run([`interface ${n}`, on ? 'no shutdown' : 'shutdown', 'exit'])} />
             <span className="text-sm">{i.shutdown ? 'Off' : 'On'}</span>
@@ -87,18 +84,11 @@ export function RouterConfig({ device }: { device: string }) {
           <Row label="DHCP relay to">
             <CommitInput value={i.helper ?? ''} placeholder="only if the server is elsewhere" ariaLabel="DHCP relay to" className="max-w-52 font-mono" onCommit={(v) => run([`interface ${n}`, v ? `ip helper-address ${v}` : 'no ip helper-address', 'exit'])} />
           </Row>
-          {sub && (
-            <Button size="sm" variant="outline" onClick={() => run([`no interface ${n}`])}>
-              <Trash2Icon /> Delete sub-interface
-            </Button>
-          )}
         </div>
       ),
     }
   }
 
-  const ospf = r.ospf
-  const inOspf = (line: string) => run([`router ospf ${ospf?.processId ?? 1}`, line, 'exit'])
 
   return (
     <ConfigPages
@@ -120,19 +110,7 @@ export function RouterConfig({ device }: { device: string }) {
         },
         {
           title: 'Interfaces',
-          pages: [
-            ...names.map(interfacePage),
-            {
-              id: 'add-sub',
-              label: 'Add sub-interface',
-              render: () => (
-                <>
-                  <Note>One sub-interface per VLAN lets a single cable route between VLANs.</Note>
-                  <AddSub ports={physical} onAdd={(port, vlan) => run([`interface ${port}.${vlan}`, `encapsulation dot1Q ${vlan}`, 'exit'])} />
-                </>
-              ),
-            },
-          ],
+          pages: names.map(interfacePage),
         },
         {
           title: 'Routing',
@@ -154,36 +132,6 @@ export function RouterConfig({ device }: { device: string }) {
                     fields={[{ key: 'net', placeholder: 'Network' }, { key: 'mask', placeholder: 'Mask' }, { key: 'hop', placeholder: 'Next hop' }]}
                     onAdd={(v) => run([`ip route ${v.net} ${v.mask} ${v.hop}`])}
                   />
-                </>
-              ),
-            },
-            {
-              id: 'ospf',
-              label: 'OSPF',
-              note: ospf ? 'on' : '',
-              render: () => (
-                <>
-                  <Note>Routers that run OSPF tell each other which networks they have. A network is advertised only if it is listed here.</Note>
-                  <Row label="OSPF process 1">
-                    <Toggle on={!!ospf} label="OSPF on" onChange={(on) => run(on ? ['router ospf 1', 'exit'] : [`no router ospf ${ospf?.processId}`])} />
-                  </Row>
-                  {ospf && (
-                    <>
-                      <div>
-                        {ospf.networks.map((n) => (
-                          <Line key={`${n.network}${n.wildcard}`} text={`network ${n.network} ${n.wildcard} area ${n.area}`} onRemove={() => inOspf(`no network ${n.network} ${n.wildcard} area ${n.area}`)} />
-                        ))}
-                      </div>
-                      <AddForm
-                        label="Add network"
-                        fields={[{ key: 'net', placeholder: 'Network' }, { key: 'wild', placeholder: 'Wildcard mask' }, { key: 'area', placeholder: 'Area (0)', optional: true }]}
-                        onAdd={(v) => inOspf(`network ${v.net} ${v.wild} area ${v.area || '0'}`)}
-                      />
-                      <Row label="Router ID">
-                        <CommitInput value={ospf.routerId} placeholder="automatic" ariaLabel="Router ID" className="max-w-52 font-mono" onCommit={(v) => inOspf(v ? `router-id ${v}` : 'no router-id')} />
-                      </Row>
-                    </>
-                  )}
                 </>
               ),
             },
@@ -240,34 +188,6 @@ export function RouterConfig({ device }: { device: string }) {
         },
       ]}
     />
-  )
-}
-
-function AddSub({ ports, onAdd }: { ports: string[]; onAdd: (port: string, vlan: string) => void }) {
-  const [port, setPort] = useState(ports[0])
-  const [vlan, setVlan] = useState('')
-  return (
-    <form
-      className="flex gap-2"
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (!/^\d+$/.test(vlan)) return
-        onAdd(port, vlan)
-        setVlan('')
-      }}
-    >
-      <select className={nativeSelect} value={port} onChange={(e) => setPort(e.target.value)} aria-label="Interface">
-        {ports.map((p) => (
-          <option key={p} value={p}>
-            {shortPort(p)}
-          </option>
-        ))}
-      </select>
-      <Input className="h-8 w-28" placeholder="VLAN number" aria-label="VLAN number" value={vlan} onChange={(e) => setVlan(e.target.value)} />
-      <Button type="submit" size="sm" variant="outline" disabled={!/^\d+$/.test(vlan)}>
-        <PlusIcon /> Add
-      </Button>
-    </form>
   )
 }
 

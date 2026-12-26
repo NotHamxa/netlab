@@ -1,0 +1,10 @@
+.git
+**/__pycache__
+**/*.pyc
+.pytest_cache
+backend/.venv
+backend/netlab.db
+frontend/node_modules
+frontend/dist
+docs
+node-image

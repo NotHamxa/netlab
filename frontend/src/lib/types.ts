@@ -15,9 +15,7 @@ export type RouterInterface = {
   description: string
   aclIn?: string | null
   aclOut?: string | null
-  vlan?: number | null
   helper?: string | null
-  ospfCost?: number | null
 }
 export type StaticRoute = { network: string; mask: string; nextHop: string }
 export type PortMatch = { op: 'eq' | 'neq' | 'gt' | 'lt' | 'range'; port: number; port2?: number | null }
@@ -36,31 +34,16 @@ export type AclEntry = {
 }
 export type Acl = { kind: 'standard' | 'extended'; entries: AclEntry[] }
 export type DhcpPool = { network: string; mask: string; defaultRouter: string; dns: string }
-export type Ospf = {
-  processId: number
-  routerId: string
-  networks: { network: string; wildcard: string; area: number }[]
-  passive: string[]
-  defaultOriginate: boolean
-}
 export type RouterConfig = {
   interfaces: Record<string, RouterInterface>
   routes: StaticRoute[]
   acls: Record<string, Acl>
   dhcpPools: Record<string, DhcpPool>
   dhcpExcluded: { start: string; end: string }[]
-  ospf?: Ospf | null
 }
 
-export type SwitchPort = {
-  mode: 'access' | 'trunk'
-  accessVlan: number
-  nativeVlan: number
-  allowedVlans: string
-  shutdown: boolean
-  description: string
-}
-export type SwitchConfig = { vlans: Record<string, string>; ports: Record<string, SwitchPort> }
+export type SwitchPort = { shutdown: boolean; description: string }
+export type SwitchConfig = { ports: Record<string, SwitchPort> }
 
 export type Device = {
   type: DeviceType
@@ -75,7 +58,7 @@ export type Topology = { name: string; devices: Record<string, Device>; links: L
 
 export type Issue = { level: 'error' | 'warning'; code: string; message: string; path: string }
 
-export type CheckType = 'ping' | 'tcp' | 'route' | 'interface' | 'path' | 'vlan' | 'acl'
+export type CheckType = 'ping' | 'tcp' | 'route' | 'interface' | 'path' | 'acl'
 export type CheckDef = {
   id: string
   type: CheckType
@@ -93,20 +76,23 @@ export type CheckDef = {
   ip?: string | null
   subnet?: string | null
   method?: 'static' | 'dhcp' | null
-  protocol?: 'static' | 'ospf' | null
-  vlan?: number | null
-  mode?: 'access' | 'trunk' | null
   direction?: 'in' | 'out'
   kind?: 'standard' | 'extended' | null
 }
 
 export type Difficulty = 'easy' | 'medium' | 'hard'
 export type LabSummary = { id: string; title: string; summary: string; difficulty: Difficulty; points: number; checkCount: number }
+export type CheatSheet = {
+  cables: { a: string; aPort: string; b: string; bPort: string }[]
+  devices: { device: string; note: string; commands: string[] }[]
+  hosts: { device: string; address: string; mask: string; gateway: string; dhcp: boolean }[]
+}
 export type Lab = LabSummary & {
   description: string
   requirements: { devices: Record<string, DeviceType>; maxDevices?: number | null }
   starterTopology: string
   checks: CheckDef[]
+  cheatSheet?: CheatSheet | null
 }
 
 export type CheckResult = {

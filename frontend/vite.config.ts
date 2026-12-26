@@ -9,6 +9,7 @@ export default defineConfig({
     alias: { '@': path.resolve(import.meta.dirname, './src') },
   },
   server: {
-    proxy: { '/api': 'http://127.0.0.1:8000' },
+    // NETLAB_API points the dev server at a backend on another port, e.g. http://127.0.0.1:8100
+    proxy: { '/api': process.env.NETLAB_API ?? 'http://127.0.0.1:8000' },
   },
 })

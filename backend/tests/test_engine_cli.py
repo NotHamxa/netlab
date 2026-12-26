@@ -14,17 +14,15 @@ def test_first_ping_through_router_times_out_then_replies():
     assert results[1].ttl == 127  # Windows TTL 128 minus one router hop
 
 
-def test_switch_learns_macs_and_vlans_isolate():
-    topo = solved("lab4-vlans")
-    net = Network(topo)
-    assert net.ping("PC1", A("10.0.10.12"), 1)[0].status == "reply"
-    learned = net.mac_table["S1"]
-    assert {vlan for vlan, _ in learned} == {10}
-    # a PC in VLAN 20 using an address from VLAN 10's subnet cannot reach VLAN 10 directly
-    topo.devices["PC3"].host.ip.address = "10.0.10.99"
-    net2 = Network(topo)
-    assert all(r.status == "timeout" for r in net2.ping("PC3", A("10.0.10.11"), 2))
-
+def test_switch_learns_macs_then_forwards():
+    net = Network(solved("lab1-first-network"))
+    first = net.ping_once("PC1", A("10.0.1.11"))
+    arp = next(e for e in net.flow_events(first.flow) if e.kind == "ARP" and e.to_device == "S1")
+    assert "broadcast: flooded" in arp.result  # nobody known yet: the ARP request goes out of every other port
+    assert {short for short in net.mac_table["S1"].values()} >= {"FastEthernet0/1", "FastEthernet0/2"}
+    second = net.ping_once("PC1", A("10.0.1.11"))
+    hops = [e.result for e in net.flow_events(second.flow) if e.to_device == "S1"]
+    assert second.status == "reply" and all("forwarded" in r for r in hops)
 
 def test_acl_counters_and_unreachable():
     topo = solved("lab3-acl")
@@ -44,17 +42,10 @@ def test_ios_cli_abbreviations_errors_and_modes():
     assert "Invalid input" in out[3]
     assert "EDGE" in topo.devices and "R1" not in topo.devices
     assert "10.0.0.1" in out[-1] and "down" in out[-1]  # no cable: down, not administratively down
-    sw = type_commands(topo, "S1", "en\nconf t\nint fa0/5\nswitchport access vlan 30\nend\nsh vlan br")
-    assert "Creating vlan 30" in sw[3]
-    assert "Fa0/5" in sw[-1].split("30   VLAN0030")[1]
-
-
-def test_router_on_a_stick_needs_encapsulation_first():
-    topo = Topology.model_validate({"devices": {"R1": {"type": "router"}}})
-    out = type_commands(topo, "R1", "en\nconf t\nint g0/0.10\nip address 10.0.10.1 255.255.255.0")
-    assert "802.1Q" in out[-1]
-    type_commands(topo, "R1", "en\nconf t\nint g0/0.10\nencapsulation dot1Q 10\nip address 10.0.10.1 255.255.255.0")
-    assert topo.devices["R1"].router.interfaces["GigabitEthernet0/0.10"].vlan == 10
+    sw = type_commands(topo, "S1", "en\nconf t\ninterface range fa0/1 - 3\nshutdown\nswitchport mode trunk\nend\nsh ip int br")
+    assert "not simulated" in sw[4]
+    assert topo.devices["S1"].switch.ports["FastEthernet0/3"].shutdown
+    assert "administratively down" in sw[-1].splitlines()[3]
 
 
 def test_pc_command_prompt():

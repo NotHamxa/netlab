@@ -33,12 +33,7 @@ export function newDevice(type: DeviceType, position?: Position): Device {
     }
   }
   if (type === 'switch') {
-    d.switch = {
-      vlans: { '1': 'default' },
-      ports: Object.fromEntries(
-        PORTS.switch.map((p) => [p, { mode: 'access', accessVlan: 1, nativeVlan: 1, allowedVlans: 'all', shutdown: false, description: '' }]),
-      ),
-    }
+    d.switch = { ports: Object.fromEntries(PORTS.switch.map((p) => [p, { shutdown: false, description: '' }])) }
   }
   return d
 }
@@ -52,18 +47,27 @@ export function normalize(raw: unknown): Topology {
     if (base.host && dev.host) base.host = { ip: { ...base.host.ip, ...dev.host.ip }, services: dev.host.services ?? base.host.services }
     if (base.router && dev.router) {
       base.router = {
-        interfaces: { ...base.router.interfaces, ...Object.fromEntries(Object.entries(dev.router.interfaces ?? {}).map(([k, v]) => [k, { ip: '', mask: '', shutdown: !k.includes('.'), description: '', ...(v as Partial<RouterInterface>) }])) },
+        interfaces: {
+          ...base.router.interfaces,
+          ...Object.fromEntries(
+            Object.entries(dev.router.interfaces ?? {})
+              .filter(([k]) => PORTS.router.includes(k))
+              .map(([k, v]) => {
+                const i = v as Partial<RouterInterface>
+                return [k, { ip: i.ip ?? '', mask: i.mask ?? '', shutdown: i.shutdown ?? true, description: i.description ?? '', aclIn: i.aclIn ?? null, aclOut: i.aclOut ?? null, helper: i.helper ?? null }]
+              }),
+          ),
+        },
         routes: dev.router.routes ?? [],
         acls: dev.router.acls ?? {},
         dhcpPools: dev.router.dhcpPools ?? {},
         dhcpExcluded: dev.router.dhcpExcluded ?? [],
-        ospf: dev.router.ospf ?? null,
       }
     }
     if (base.switch && dev.switch) {
+      const saved = Object.entries(dev.switch.ports ?? {}).filter(([k]) => PORTS.switch.includes(k))
       base.switch = {
-        vlans: { ...base.switch.vlans, ...(dev.switch.vlans ?? {}) },
-        ports: { ...base.switch.ports, ...Object.fromEntries(Object.entries(dev.switch.ports ?? {}).map(([k, v]) => [k, { ...base.switch!.ports[k], ...v }])) },
+        ports: { ...base.switch.ports, ...Object.fromEntries(saved.map(([k, v]) => [k, { shutdown: v.shutdown ?? false, description: v.description ?? '' }])) },
       }
     }
     devices[name] = base
@@ -89,7 +93,7 @@ export function toYaml(topo: Topology): string {
     if (d.router) {
       const ifs = Object.fromEntries(
         Object.entries(d.router.interfaces)
-          .filter(([k, v]) => v.ip || !v.shutdown || v.aclIn || v.aclOut || v.helper || v.ospfCost || v.description || k.includes('.'))
+          .filter(([, v]) => v.ip || !v.shutdown || v.aclIn || v.aclOut || v.helper || v.description)
           .map(([k, v]) => [k, Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== null && x !== undefined))]),
       )
       const r: Record<string, unknown> = {}
@@ -98,7 +102,6 @@ export function toYaml(topo: Topology): string {
       if (Object.keys(d.router.acls).length) r.acls = d.router.acls
       if (Object.keys(d.router.dhcpPools).length) r.dhcpPools = d.router.dhcpPools
       if (d.router.dhcpExcluded.length) r.dhcpExcluded = d.router.dhcpExcluded
-      if (d.router.ospf) r.ospf = d.router.ospf
       if (Object.keys(r).length) out.router = r
     }
     if (d.switch) {
@@ -109,7 +112,6 @@ export function toYaml(topo: Topology): string {
           .filter(([, v]) => Object.keys(v as object).length),
       )
       const s: Record<string, unknown> = {}
-      if (Object.keys(d.switch.vlans).length > 1) s.vlans = d.switch.vlans
       if (Object.keys(ports).length) s.ports = ports
       if (Object.keys(s).length) out.switch = s
     }

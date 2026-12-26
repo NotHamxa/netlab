@@ -5,8 +5,7 @@ from __future__ import annotations
 
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 
-from app.assignment import AclCheck, Check, InterfaceCheck, PathCheck, PingCheck, RouteCheck, TcpCheck, VlanCheck
-from app.net import ospf
+from app.assignment import AclCheck, Check, InterfaceCheck, PathCheck, PingCheck, RouteCheck, TcpCheck
 from app.net.addr import mask_to_prefix, normalize_iface, parse_ip, short_iface
 from app.net.engine import Network, resolve_target
 
@@ -114,9 +113,6 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
 
     if isinstance(check, RouteCheck):
         dev = _device(net, check.device, "router")
-        if check.protocol == "ospf" and dev.router.ospf is None:
-            result["message"] = f"OSPF is not running on {check.device}"
-            return False
         want = IPv4Network("0.0.0.0/0") if check.destination == "default" else IPv4Network(check.destination, strict=False)
         via = _target(net, check.via) if check.via else None
         # like a real lookup: any usable route that covers the destination counts (longest prefix wins),
@@ -132,12 +128,6 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
                 result["diagnosis"] = "the next hop is not reachable on an up interface (check the cable, IP and 'no shutdown')"
             else:
                 result["message"] = f"{check.device} has no route to {want}"
-                if check.protocol == "ospf":
-                    result["diagnosis"] = ospf.explain(net, check.device) or None
-            return False
-        learned = "ospf" if rows[0]["code"].startswith("O") else "static" if rows[0]["code"] == "S" else "connected"
-        if check.protocol and learned != check.protocol:
-            result["message"] = f"{check.device} reaches {want} with a {learned} route, the lab asks for {'an OSPF' if check.protocol == 'ospf' else 'a static'} route"
             return False
         if via is not None and not any(r["via"] == via for r in rows):
             result["message"] = f"{check.device} routes {want} via {rows[0]['via'] or 'a connected interface'}, expected via {via}"
@@ -203,22 +193,6 @@ def _evaluate(check: Check, net: Network, prober, result: dict) -> bool:
             _, _, _, reason = SimProber(net).ping(check.source, dst)
             result["diagnosis"] = reason
         return ok
-
-    if isinstance(check, VlanCheck):
-        dev = _device(net, check.device, "switch")
-        port = _norm_port(check.port)
-        sp = dev.switch.ports.get(port)
-        if sp is None:
-            raise ValueError(f"{check.device} has no port {short_iface(port)}")
-        result["output"] = f"{short_iface(port)}: mode {sp.mode}, access VLAN {sp.access_vlan}"
-        if check.mode and sp.mode != check.mode:
-            result["message"] = f"{check.device} {short_iface(port)} is in {sp.mode} mode, expected {check.mode}"
-            return False
-        if check.vlan is not None and (sp.mode != "access" or sp.access_vlan != check.vlan):
-            result["message"] = f"{check.device} {short_iface(port)} is not an access port in VLAN {check.vlan}"
-            return False
-        result["message"] = f"{check.device} {short_iface(port)} is {sp.mode}" + (f" in VLAN {sp.access_vlan}" if sp.mode == "access" else "")
-        return True
 
     if isinstance(check, AclCheck):
         dev = _device(net, check.device, "router")

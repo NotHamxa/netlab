@@ -1,4 +1,5 @@
-# Reference solution: extra cables, PC IP settings, then CLI commands typed on each device.
+# Reference solution, also shown to students as the lab's cheat sheet: cables, then the CLI typed on each device
+# (in this order), then the PC settings. The tests type these commands and require full marks.
 links:
   - [PC1, FastEthernet0, S1, FastEthernet0/1]
   - [PC2, FastEthernet0, S1, FastEthernet0/2]
@@ -9,14 +10,16 @@ hosts:
   PC1: [10.0.1.10, 255.255.255.0, 10.0.1.1]
   PC2: [10.0.1.11, 255.255.255.0, 10.0.1.1]
   PC3: [10.0.2.10, 255.255.255.0, 10.0.2.1]
+notes:
+  R1: Give each interface the gateway address of its LAN, then turn it on with no shutdown.
 cli:
   R1: |
     enable
-    conf t
-    int g0/0
+    configure terminal
+    interface GigabitEthernet0/0
     ip address 10.0.1.1 255.255.255.0
-    no shut
-    int g0/1
+    no shutdown
+    interface GigabitEthernet0/1
     ip address 10.0.2.1 255.255.255.0
-    no shut
+    no shutdown
     end

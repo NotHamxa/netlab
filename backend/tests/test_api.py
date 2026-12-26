@@ -7,9 +7,14 @@ from tests.helpers import solved
 def test_api_flow():
     with TestClient(app) as client:
         assert client.get("/api/health").json()["status"] == "ok"
-        assert len(client.get("/api/labs").json()) == 6
+        assert len(client.get("/api/labs").json()) == 4
         lab = client.get("/api/labs/lab1-first-network").json()
         assert lab["starterTopology"] and lab["checks"]
+        sheet = lab["cheatSheet"]  # cables, then each device's commands in order, then the PCs
+        assert len(sheet["cables"]) == 5 and sheet["devices"][0]["device"] == "R1"
+        assert sheet["devices"][0]["commands"][:2] == ["enable", "configure terminal"] and sheet["devices"][0]["note"]
+        assert [h["device"] for h in sheet["hosts"]] == ["PC1", "PC2", "PC3"]
+        assert all(client.get(f"/api/labs/{lab_id}").json()["cheatSheet"]["devices"] for lab_id in ("lab2-static-routing", "lab3-acl", "lab4-dhcp"))
 
         topo = solved("lab1-first-network").dump()
         assert client.post("/api/validate", json={"labId": "lab1-first-network", "topology": topo}).json()["ok"]

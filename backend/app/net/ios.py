@@ -1,7 +1,7 @@
 """Cisco IOS style CLI for routers and switches.
 
-Modes: user (R1>), privileged (R1#), config (R1(config)#), interface, sub-interface, interface range,
-vlan, named ACL and line. Commands can be abbreviated ('conf t', 'sh ip int br', 'no shut'); unknown
+Modes: user (R1>), privileged (R1#), config (R1(config)#), interface, interface range, DHCP pool,
+named ACL and line. Commands can be abbreviated ('conf t', 'sh ip int br', 'no shut'); unknown
 input gets the usual '% Invalid input detected at '^' marker.' with the caret under the bad word.
 """
 
@@ -10,21 +10,18 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
-from ipaddress import IPv4Address
 from typing import Callable
 
 from app.net import acl as acllib
-from app.net import ospf, show
-from app.net.addr import mask_to_prefix, network_of, normalize_iface, parent_iface, parse_ip, prefix_to_mask
+from app.net import show
+from app.net.addr import mask_to_prefix, network_of, normalize_iface, parse_ip, prefix_to_mask
 from app.net.engine import Network
-from app.net.model import (NAME_RE, Acl, DhcpExcluded, DhcpPool, Ospf, OspfNetwork, RouterInterface, StaticRoute,
-                           Topology)
+from app.net.model import NAME_RE, Acl, DhcpExcluded, DhcpPool, RouterInterface, StaticRoute, Topology
 
 PROMPTS = {
-    "user": ">", "priv": "#", "config": "(config)#", "config-if": "(config-if)#", "config-subif": "(config-subif)#",
-    "config-if-range": "(config-if-range)#", "config-vlan": "(config-vlan)#", "config-std-nacl": "(config-std-nacl)#",
-    "config-ext-nacl": "(config-ext-nacl)#", "config-line": "(config-line)#", "config-dhcp": "(dhcp-config)#",
-    "config-router": "(config-router)#",
+    "user": ">", "priv": "#", "config": "(config)#", "config-if": "(config-if)#", "config-if-range": "(config-if-range)#",
+    "config-std-nacl": "(config-std-nacl)#", "config-ext-nacl": "(config-ext-nacl)#", "config-line": "(config-line)#",
+    "config-dhcp": "(dhcp-config)#",
 }
 INVALID = "% Invalid input detected at '^' marker."
 
@@ -99,12 +96,6 @@ def need(tokens: list[str], i: int) -> str:
     return tokens[i]
 
 
-def _vlan_id(tok: str, i: int) -> int:
-    if not tok.isdigit() or not 1 <= int(tok) <= 4094:
-        raise CliError(INVALID, i)
-    return int(tok)
-
-
 # =================================================================================
 def run(topo: Topology, device: str, line: str, state: dict, net: Callable[[], Network]) -> dict:
     """Execute one CLI line. Returns {output, state, changed, renamed}."""
@@ -165,9 +156,9 @@ def _dispatch(ctx: Ctx, tokens: list[str]) -> None:
         ctx.state["mode"] = "priv" if mode == "config" else "config"
         return
     handler = {
-        "config-if": _iface_mode, "config-subif": _iface_mode, "config-if-range": _iface_mode,
-        "config-vlan": _vlan_mode, "config-std-nacl": _nacl_mode, "config-ext-nacl": _nacl_mode,
-        "config-line": _line_mode, "config-dhcp": _dhcp_mode, "config-router": _router_mode,
+        "config-if": _iface_mode, "config-if-range": _iface_mode,
+        "config-std-nacl": _nacl_mode, "config-ext-nacl": _nacl_mode,
+        "config-line": _line_mode, "config-dhcp": _dhcp_mode,
     }.get(mode)
     if handler is not None:
         try:
@@ -277,14 +268,14 @@ def _show(ctx: Ctx, tokens: list[str], priv: bool) -> None:
     router = ctx.is_router
     opts = ["access-lists", "arp", "interfaces", "ip", "running-config", "startup-config", "version", "history"]
     if not router:
-        opts += ["vlan", "mac", "mac-address-table"]
+        opts += ["mac", "mac-address-table"]
     if not priv:
         opts = [o for o in opts if o not in ("running-config", "startup-config")]
     what = kw(tokens, 1, opts)
     net = ctx.net()
     d = ctx.device
     if what == "ip":
-        sub = kw(tokens, 2, ["interface", "route", "access-lists", "arp", "dhcp", "ospf", "protocols"] if router else ["interface"])
+        sub = kw(tokens, 2, ["interface", "route", "access-lists", "arp", "dhcp"] if router else ["interface"])
         if sub == "interface":
             name = None
             if len(tokens) > 3:
@@ -298,12 +289,6 @@ def _show(ctx: Ctx, tokens: list[str], priv: bool) -> None:
             ctx.say(show.ip_interface(net, d, name) if router else "% NETLAB: switch ports have no IP address.")
         elif sub == "dhcp":
             ctx.say(show.dhcp_binding(net, d) if kw(tokens, 3, ["binding", "pool"]) == "binding" else show.dhcp_pool(net, d))
-        elif sub == "ospf":
-            what = kw(tokens, 3, ["neighbor", "interface"]) if len(tokens) > 3 else "summary"
-            if ctx.dev.router.ospf is not None:
-                ctx.say({"neighbor": show.ospf_neighbor, "interface": show.ospf_interface, "summary": show.ospf_summary}[what](net, d))
-        elif sub == "protocols":
-            ctx.say(show.ip_protocols(net, d))
         elif sub == "route":
             ctx.say(show.ip_route(net, d))
         elif sub == "access-lists":
@@ -328,9 +313,6 @@ def _show(ctx: Ctx, tokens: list[str], priv: bool) -> None:
         ctx.say(show.arp(net, d) if router else "")
     elif what == "interfaces":
         if len(tokens) > 2:
-            if not router and tokens[2].lower().startswith("tr"):
-                ctx.say(show.interfaces_trunk(net, d))
-                return
             name = normalize_iface(" ".join(tokens[2:]))
             if name is None:
                 raise CliError(INVALID, 2)
@@ -341,10 +323,6 @@ def _show(ctx: Ctx, tokens: list[str], priv: bool) -> None:
         ctx.say(show.version(net, d))
     elif what == "history":
         ctx.say("")
-    elif what == "vlan":
-        if len(tokens) > 2:
-            kw(tokens, 2, ["brief"])
-        ctx.say(show.vlan_brief(net, d))
     elif what in ("mac", "mac-address-table"):
         if what == "mac":
             kw(tokens, 2, ["address-table"])
@@ -385,7 +363,7 @@ def _config(ctx: Ctx, tokens: list[str]) -> None:
     opts = ["hostname", "interface", "ip", "access-list", "no", "line", "enable", "banner", "service", "cdp",
             "username", "clock", "logging", "router", "spanning-tree"]
     if not ctx.is_router:
-        opts += ["vlan", "vtp"]
+        opts += ["vlan", "vtp"]  # recognised only to explain that VLANs are not simulated
     cmd = kw(tokens, 0, opts)
     if cmd == "hostname":
         _hostname(ctx, tokens)
@@ -397,17 +375,12 @@ def _config(ctx: Ctx, tokens: list[str]) -> None:
         _numbered_acl(ctx, tokens, 0)
     elif cmd == "no":
         _config_no(ctx, tokens)
-    elif cmd == "vlan":
-        vid = _vlan_id(need(tokens, 1), 1)
-        ctx.dev.switch.vlans.setdefault(vid, f"VLAN{vid:04d}")
-        ctx.changed = True
-        ctx.state.update({"mode": "config-vlan", "vlan": vid})
+    elif cmd in ("vlan", "vtp"):
+        raise CliError("% NETLAB: VLANs are not simulated, so every switch port is in the same network.")
     elif cmd == "line":
         ctx.state.update({"mode": "config-line"})
     elif cmd == "router":
         _enter_router(ctx, tokens, negate=False)
-    elif cmd == "vtp":
-        ctx.say("% VTP is not simulated in NETLAB; create VLANs on each switch.")
     elif cmd in ("enable", "username", "spanning-tree"):
         ctx.say(f"% NETLAB: '{cmd}' is accepted but not simulated, it changes nothing here.")
     # banner, service, cdp, clock, logging: accepted, no effect
@@ -416,24 +389,8 @@ def _config(ctx: Ctx, tokens: list[str]) -> None:
 def _enter_router(ctx: Ctx, tokens: list[str], negate: bool) -> None:
     if not ctx.is_router:
         raise CliError(INVALID, 0)
-    off = 1 if negate else 0
-    proto = kw(tokens, off + 1, ["ospf", "rip", "eigrp"])
-    if proto != "ospf":
-        raise CliError(f"% NETLAB supports OSPF and static routes; {proto.upper()} is not available.")
-    pid = need(tokens, off + 2)
-    if not pid.isdigit() or not 1 <= int(pid) <= 65535:
-        raise CliError(INVALID, off + 2)
-    cfg = ctx.dev.router
-    if negate:
-        cfg.ospf = None
-        ctx.changed = True
-        return
-    if cfg.ospf is None:
-        cfg.ospf = Ospf(process_id=int(pid))
-        ctx.changed = True
-    elif cfg.ospf.process_id != int(pid):
-        raise CliError(f"% NETLAB runs one OSPF process per router; process {cfg.ospf.process_id} is already configured.")
-    ctx.state.update({"mode": "config-router"})
+    kw(tokens, 2 if negate else 1, ["ospf", "rip", "eigrp", "bgp"])
+    raise CliError("% NETLAB routers use static routes only: add them with 'ip route <network> <mask> <next hop>'.")
 
 
 def _hostname(ctx: Ctx, tokens: list[str]) -> None:
@@ -464,21 +421,10 @@ def _enter_interface(ctx: Ctx, tokens: list[str]) -> None:
         names = _parse_range(ctx, " ".join(rest[1:]))
         ctx.state.update({"mode": "config-if-range", "ifaces": names})
         return
+    if "." in " ".join(rest):
+        raise CliError("% NETLAB: sub-interfaces are not available, because VLANs are not simulated.")
     name = normalize_iface(" ".join(rest))
-    if name is None:
-        raise CliError(INVALID, 1)
-    if name.lower().startswith("vlan"):
-        raise CliError("% NETLAB: switch virtual interfaces (interface vlan) are not supported yet.")
-    ports = ctx.dev.ports
-    if ctx.is_router and "." in name:
-        if parent_iface(name) not in ports:
-            raise CliError(INVALID, 1)
-        if name not in _router_ifaces(ctx):
-            _router_ifaces(ctx)[name] = RouterInterface(shutdown=False)
-            ctx.changed = True
-        ctx.state.update({"mode": "config-subif", "iface": name})
-        return
-    if name not in ports:
+    if name is None or name not in ctx.dev.ports:
         raise CliError(INVALID, 1)
     ctx.state.update({"mode": "config-if", "iface": name})
 
@@ -587,73 +533,6 @@ def _dhcp_mode(ctx: Ctx, tokens: list[str]) -> None:
     ctx.changed = True
 
 
-def _router_mode(ctx: Ctx, tokens: list[str]) -> None:
-    proc = ctx.dev.router.ospf
-    if proc is None:
-        raise CliError("% OSPF is not running on this router.")
-    negate = tokens[0] == "no"
-    t = tokens[1:] if negate else tokens
-    off = 1 if negate else 0
-    cmd = kw(t, 0, ["network", "router-id", "passive-interface", "default-information", "log-adjacency-changes",
-                    "auto-cost", "area"])
-    before = _adjacencies(ctx)
-    if cmd == "network":
-        net_s, wild_s = need(t, 1), need(t, 2)
-        net_ip, wild = parse_ip(net_s), parse_ip(wild_s)
-        if net_ip is None:
-            raise CliError(INVALID, off + 1)
-        if wild is None:
-            raise CliError(INVALID, off + 2)
-        if int(wild) >> 31 and wild_s != "255.255.255.255":
-            raise CliError(f"% NETLAB: OSPF wants a wildcard mask here: use {IPv4Address(~int(wild) & 0xFFFFFFFF)} instead of {wild_s}.")
-        kw(t, 3, ["area"])
-        area = need(t, 4)
-        if not area.isdigit():
-            raise CliError(INVALID, off + 4)
-        base = str(IPv4Address(int(net_ip) & ~int(wild) & 0xFFFFFFFF))
-        proc.networks = [n for n in proc.networks if (n.network, n.wildcard) != (base, wild_s)]
-        if not negate:
-            proc.networks.append(OspfNetwork(network=base, wildcard=wild_s, area=int(area)))
-    elif cmd == "router-id":
-        value = "" if negate else need(t, 1)
-        if value and parse_ip(value) is None:
-            raise CliError(INVALID, off + 1)
-        proc.router_id = value
-    elif cmd == "passive-interface":
-        if need(t, 1).lower() == "default":
-            raise CliError("% NETLAB: name each interface, for example 'passive-interface g0/0'.")
-        name = normalize_iface(" ".join(t[1:]))
-        if name is None or name not in _router_ifaces(ctx):
-            raise CliError(INVALID, off + 1)
-        proc.passive = [p for p in proc.passive if p != name] + ([] if negate else [name])
-    elif cmd == "default-information":
-        kw(t, 1, ["originate"])
-        proc.default_originate = not negate
-    elif cmd in ("auto-cost", "area"):
-        raise CliError(f"% NETLAB: '{cmd}' is not supported (every link costs 1 unless you set 'ip ospf cost').")
-    else:
-        return
-    ctx.changed = True
-    _adjacency_messages(ctx, before)
-
-
-def _adjacencies(ctx: Ctx) -> set[tuple[str, str]]:
-    if not ctx.is_router or ctx.dev.router.ospf is None:
-        return set()
-    net = ctx.net()
-    return {(ospf.router_id(net, other), mine.l3.name) for mine, other, _ in ospf.neighbors(net, ctx.device)}
-
-
-def _adjacency_messages(ctx: Ctx, before: set[tuple[str, str]]) -> None:
-    if not ctx.is_router or ctx.dev.router.ospf is None:
-        return
-    pid, now = ctx.dev.router.ospf.process_id, _adjacencies(ctx)
-    for rid, iface in sorted(now - before):
-        ctx.say(f"\n%OSPF-5-ADJCHG: Process {pid}, Nbr {rid} on {iface} from LOADING to FULL, Loading Done")
-    for rid, iface in sorted(before - now):
-        ctx.say(f"\n%OSPF-5-ADJCHG: Process {pid}, Nbr {rid} on {iface} from FULL to DOWN, Neighbor Down")
-
-
 def _ip_route(ctx: Ctx, tokens: list[str], negate: bool) -> None:
     net_s, mask_s = need(tokens, 2), need(tokens, 3)
     if parse_ip(net_s) is None:
@@ -706,8 +585,9 @@ def _numbered_acl(ctx: Ctx, tokens: list[str], start: int) -> None:
 
 
 def _config_no(ctx: Ctx, tokens: list[str]) -> None:
-    opts = ["ip", "access-list", "hostname", "enable", "banner", "service", "cdp", "logging", "spanning-tree", "interface"]
-    opts.append("router" if ctx.is_router else "vlan")
+    opts = ["ip", "access-list", "hostname", "enable", "banner", "service", "cdp", "logging", "spanning-tree"]
+    if ctx.is_router:
+        opts.append("router")
     sub = kw(tokens, 1, opts)
     if sub == "ip":
         _config_ip(ctx, tokens[1:], negate=True)
@@ -718,19 +598,6 @@ def _config_no(ctx: Ctx, tokens: list[str]) -> None:
         if ctx.is_router:
             ctx.dev.router.acls.pop(name, None)
             ctx.changed = True
-    elif sub == "vlan":
-        vid = _vlan_id(need(tokens, 2), 2)
-        if vid == 1:
-            raise CliError("%Default VLAN 1 may not be deleted.")
-        ctx.dev.switch.vlans.pop(vid, None)
-        ctx.changed = True
-    elif sub == "interface":
-        name = normalize_iface(" ".join(tokens[2:]))
-        if ctx.is_router and name and "." in name:
-            _router_ifaces(ctx).pop(name, None)
-            ctx.changed = True
-        else:
-            raise CliError(INVALID, 2)
 
 
 # ------------------------------------------------------------------ interface mode ----
@@ -754,23 +621,15 @@ def _link_messages(ctx: Ctx, before: dict[tuple[str, str], bool]) -> None:
 
 def _set_shutdown(ctx: Ctx, value: bool) -> None:
     names = _targets(ctx)
-    adjacent = _adjacencies(ctx)
     net = ctx.net()
-    before = {(ctx.device, parent_iface(n)): net.link_up(ctx.device, parent_iface(n)) for n in names}
+    before = {(ctx.device, n): net.link_up(ctx.device, n) for n in names}
     for n in names:
         if ctx.is_router:
             _router_ifaces(ctx)[n].shutdown = value
         else:
             ctx.dev.switch.ports[n].shutdown = value
     ctx.changed = True
-    if any("." in n for n in names):
-        n = names[0]
-        if not value and net.link_up(ctx.device, parent_iface(n)):
-            ctx.say(f"\n%LINK-5-CHANGED: Interface {n}, changed state to up\n\n"
-                    f"%LINEPROTO-5-UPDOWN: Line protocol on Interface {n}, changed state to up")
-        return
     _link_messages(ctx, before)
-    _adjacency_messages(ctx, adjacent)
 
 
 def _iface_mode(ctx: Ctx, tokens: list[str]) -> None:
@@ -787,37 +646,20 @@ def _router_iface(ctx: Ctx, tokens: list[str]) -> None:
     if not t:
         raise CliError("% Incomplete command.")
     off = 1 if negate else 0
-    cmd = kw(t, 0, ["ip", "shutdown", "description", "encapsulation", "duplex", "speed", "mtu", "bandwidth", "cdp"])
+    cmd = kw(t, 0, ["ip", "shutdown", "description", "duplex", "speed", "mtu", "bandwidth", "cdp"])
     if cmd == "shutdown":
         return _set_shutdown(ctx, not negate)
     if cmd == "description":
         cfg.description = "" if negate else " ".join(t[1:])
         ctx.changed = True
         return
-    if cmd == "encapsulation":
-        if "." not in name:
-            raise CliError(INVALID, off)
-        kw(t, 1, ["dot1q"])
-        cfg.vlan = None if negate else _vlan_id(need(t, 2), off + 2)
-        ctx.changed = True
-        return
     if cmd == "ip":
-        sub = kw(t, 1, ["address", "access-group", "helper-address", "nat", "ospf"])
+        sub = kw(t, 1, ["address", "access-group", "helper-address", "nat"])
         if sub == "helper-address":
             value = None if negate else need(t, 2)
             if value and parse_ip(value) is None:
                 raise CliError(INVALID, off + 2)
             cfg.helper = value
-            ctx.changed = True
-            return
-        if sub == "ospf":
-            if len(t) > 2 and t[2].isdigit():
-                raise CliError("% NETLAB: turn OSPF on with 'router ospf' and 'network ... area ...' instead.")
-            kw(t, 2, ["cost"])
-            value = None if negate else need(t, 3)
-            if value is not None and (not value.isdigit() or not 1 <= int(value) <= 65535):
-                raise CliError(INVALID, off + 3)
-            cfg.ospf_cost = int(value) if value else None
             ctx.changed = True
             return
         if sub == "address":
@@ -833,9 +675,6 @@ def _router_iface(ctx: Ctx, tokens: list[str]) -> None:
             prefix = mask_to_prefix(mask_s)
             if prefix is None:
                 raise CliError(INVALID, off + 3)
-            if "." in name and cfg.vlan is None:
-                raise CliError("% Configuring IP routing on a LAN subinterface is only allowed if that subinterface is "
-                               "already configured as part of an IEEE 802.10, IEEE 802.1Q, or ISL vLAN.")
             net = network_of(ip_s, mask_s)
             if prefix < 31 and ip_s in (str(net.network_address), str(net.broadcast_address)):
                 raise CliError(f"Bad mask /{prefix} for address {ip_s}")
@@ -843,10 +682,8 @@ def _router_iface(ctx: Ctx, tokens: list[str]) -> None:
                 onet = network_of(ocfg.ip, ocfg.mask) if ocfg.ip else None
                 if other != name and onet is not None and onet.overlaps(net):
                     raise CliError(f"% {net.network_address} overlaps with {other}")
-            before = _adjacencies(ctx)
             cfg.ip, cfg.mask = ip_s, mask_s
             ctx.changed = True
-            _adjacency_messages(ctx, before)
             return
         if sub == "access-group":
             acl_name = need(t, 2)
@@ -860,12 +697,12 @@ def _router_iface(ctx: Ctx, tokens: list[str]) -> None:
 
 
 def _switch_iface(ctx: Ctx, tokens: list[str]) -> None:
+    """Switch ports: on or off, and a description. There are no VLANs, so every port is in one network."""
     ports = [ctx.dev.switch.ports[n] for n in _targets(ctx)]
     negate = tokens[0].lower() == "no"
     t = tokens[1:] if negate else tokens
     if not t:
         raise CliError("% Incomplete command.")
-    off = 1 if negate else 0
     cmd = kw(t, 0, ["switchport", "shutdown", "description", "spanning-tree", "duplex", "speed", "ip", "cdp"])
     if cmd == "shutdown":
         return _set_shutdown(ctx, not negate)
@@ -875,109 +712,13 @@ def _switch_iface(ctx: Ctx, tokens: list[str]) -> None:
         ctx.changed = True
         return
     if cmd == "ip":
-        raise CliError("% NETLAB: a Layer 2 switch port has no IP address (use a router, or interface vlan later).")
-    if cmd != "switchport":
-        return  # spanning-tree portfast, duplex, speed, cdp: accepted
-    sub = kw(t, 1, ["mode", "access", "trunk", "nonegotiate", "port-security", "voice"])
-    if sub == "mode":
-        mode = kw(t, 2, ["access", "trunk", "dynamic"])
-        if mode == "dynamic":
-            raise CliError("% NETLAB: set the port to 'access' or 'trunk' explicitly.")
-        for p in ports:
-            p.mode = "access" if negate else mode
-    elif sub == "access":
-        kw(t, 2, ["vlan"])
-        vid = 1 if negate else _vlan_id(need(t, 3), off + 3)
-        vlans = ctx.dev.switch.vlans
-        if vid not in vlans:
-            vlans[vid] = f"VLAN{vid:04d}"
-            ctx.say(f"% Access VLAN does not exist. Creating vlan {vid}")
-        for p in ports:
-            p.access_vlan = vid
-    elif sub == "trunk":
-        what = kw(t, 2, ["allowed", "native", "encapsulation"])
-        if what == "encapsulation":
-            return  # 2960 only does dot1q
-        if what == "native":
-            kw(t, 3, ["vlan"])
-            vid = 1 if negate else _vlan_id(need(t, 4), off + 4)
-            for p in ports:
-                p.native_vlan = vid
-        else:
-            kw(t, 3, ["vlan"])
-            spec = " ".join(t[4:]).replace(" ", "")
-            if negate or not spec:
-                if negate:
-                    for p in ports:
-                        p.allowed_vlans = "all"
-                else:
-                    raise CliError("% Incomplete command.")
-            else:
-                for p in ports:
-                    p.allowed_vlans = _allowed(p.allowed_vlans, spec, off + 4)
-    elif sub == "port-security":
-        raise CliError("% NETLAB: port security is coming in a later version.")
-    ctx.changed = True
+        raise CliError("% NETLAB: a switch port has no IP address; give the address to a PC or a router interface.")
+    if cmd == "switchport":
+        raise CliError("% NETLAB: VLANs are not simulated, so every switch port is in the same network already.")
+    # spanning-tree portfast, duplex, speed, cdp: accepted, no effect
 
 
-def _expand(spec: str) -> set[int]:
-    out: set[int] = set()
-    for part in spec.split(","):
-        if not part:
-            continue
-        if "-" in part:
-            a, b = part.split("-", 1)
-            out.update(range(int(a), int(b) + 1))
-        else:
-            out.add(int(part))
-    return out
-
-
-def _compact(vlans: set[int]) -> str:
-    if not vlans:
-        return "none"
-    items, run_start, prev = [], None, None
-    for v in sorted(vlans):
-        if run_start is None:
-            run_start = prev = v
-        elif v == prev + 1:
-            prev = v
-        else:
-            items.append(f"{run_start}-{prev}" if prev != run_start else str(run_start))
-            run_start = prev = v
-    items.append(f"{run_start}-{prev}" if prev != run_start else str(run_start))
-    return ",".join(items)
-
-
-def _allowed(current: str, spec: str, tok: int) -> str:
-    word = spec.lower()
-    try:
-        if word == "all":
-            return "all"
-        if word == "none":
-            return "none"
-        base = set(range(1, 4095)) if current in ("all", "") else (set() if current == "none" else _expand(current))
-        for op in ("add", "remove", "except"):
-            if word.startswith(op):
-                vals = _expand(spec[len(op):])
-                if op == "add":
-                    return _compact(base | vals)
-                if op == "remove":
-                    return _compact(base - vals)
-                return _compact(set(range(1, 4095)) - vals)
-        return _compact(_expand(spec))
-    except ValueError:
-        raise CliError(INVALID, tok) from None
-
-
-# ------------------------------------------------------------------ vlan / acl / line ----
-def _vlan_mode(ctx: Ctx, tokens: list[str]) -> None:
-    cmd = kw(tokens, 0, ["name", "state"])
-    if cmd == "name":
-        ctx.dev.switch.vlans[ctx.state["vlan"]] = need(tokens, 1)[:32]
-        ctx.changed = True
-
-
+# ------------------------------------------------------------------ acl / line ----
 def _nacl_mode(ctx: Ctx, tokens: list[str]) -> None:
     name = ctx.state["acl"]
     acl = ctx.dev.router.acls.setdefault(name, Acl(kind="standard" if ctx.state["mode"] == "config-std-nacl" else "extended"))
@@ -1013,31 +754,25 @@ def _line_mode(ctx: Ctx, tokens: list[str]) -> None:
 # ------------------------------------------------------------------ help and Tab ----
 DESCRIPTIONS = {
     "access": "Set access mode characteristics of the interface", "access-group": "Specify access control for packets",
-    "access-list": "Add an access list entry", "access-lists": "List access lists", "address": "Set the IP address of an interface",
-    "allowed": "Set allowed VLANs on the trunk", "area": "Set the OSPF area ID", "arp": "ARP table",
+    "access-list": "Add an access list entry", "access-lists": "List access lists", "address": "Set the IP address of an interface", "arp": "ARP table",
     "binding": "DHCP address bindings", "brief": "Brief summary of status and configuration", "clear": "Reset functions",
-    "configure": "Enter configuration mode", "copy": "Copy from one file to another", "cost": "Interface cost",
-    "default-information": "Control distribution of default information", "default-router": "Default router for the clients",
+    "configure": "Enter configuration mode", "copy": "Copy from one file to another", "default-router": "Default router for the clients",
     "deny": "Specify packets to reject", "description": "Interface specific description", "dhcp": "Configure or show DHCP",
     "disable": "Turn off privileged commands", "dns-server": "DNS server for the clients", "do": "To run exec commands in config mode",
-    "enable": "Turn on privileged commands", "encapsulation": "Set encapsulation type for an interface",
+    "enable": "Turn on privileged commands",
     "end": "Exit from configure mode", "excluded-address": "Prevent DHCP from assigning certain addresses",
     "exit": "Exit from the current mode", "extended": "Extended access list",
     "helper-address": "Destination address for UDP broadcasts (DHCP relay)", "history": "Command history",
     "hostname": "Set system's network name", "interface": "Select an interface", "interfaces": "Interface status and configuration",
     "ip": "Internet Protocol commands", "line": "Configure a terminal line", "logout": "Exit from the EXEC",
-    "mac": "MAC configuration", "mac-address-table": "MAC forwarding table", "mode": "Set trunking mode of the interface",
-    "name": "Ascii name of the VLAN", "native": "Set native VLAN on the trunk", "neighbor": "Neighbor list",
-    "network": "Network number and mask", "no": "Negate a command or set its defaults", "ospf": "OSPF routing",
-    "passive-interface": "Suppress routing updates on an interface", "permit": "Specify packets to forward",
-    "ping": "Send echo messages", "pool": "DHCP address pools", "protocols": "Routing protocol parameters and statistics",
-    "route": "IP routing table / static routes", "router": "Enable a routing process", "router-id": "Set the router ID",
+    "mac": "MAC configuration", "mac-address-table": "MAC forwarding table",
+    "network": "Network number and mask", "no": "Negate a command or set its defaults", "permit": "Specify packets to forward",
+    "ping": "Send echo messages", "pool": "DHCP address pools",
+    "route": "IP routing table / static routes", "router": "Routing protocols (not available: use static routes)",
     "running-config": "Current operating configuration", "show": "Show running system information",
     "shutdown": "Shutdown the selected interface", "standard": "Standard access list",
     "startup-config": "Contents of startup configuration", "switchport": "Set switching mode characteristics",
-    "terminal": "Configure from the terminal", "traceroute": "Trace route to destination",
-    "trunk": "Set trunking characteristics of the interface", "version": "System hardware and software status",
-    "vlan": "VLAN commands", "write": "Write running configuration to memory",
+    "terminal": "Configure from the terminal", "traceroute": "Trace route to destination", "version": "System hardware and software status", "write": "Write running configuration to memory",
 }
 
 

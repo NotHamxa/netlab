@@ -23,10 +23,19 @@ export function Terminal({ device }: { device: string }) {
     inputRef.current?.focus()
   }, [device])
 
-  const submit = async () => {
+  const submit = () => {
     const line = input
     setInput('')
     setHistPos(null)
+    return run(line)
+  }
+
+  /** Pasting several lines (for example from the cheat sheet) types them one after another, like a real console. */
+  const pasteLines = async (lines: string[]) => {
+    for (const line of lines) await run(line)
+  }
+
+  const run = async (line: string) => {
     term.lines.push({ text: term.prompt + line, kind: 'cmd' })
     if (line.trim()) term.history.push(line)
     if (isHost && line.trim().toLowerCase() === 'cls') {
@@ -125,6 +134,12 @@ export function Terminal({ device }: { device: string }) {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKey}
+          onPaste={(e) => {
+            const lines = e.clipboardData.getData('text').split(/\r?\n/).map((l) => l.trimEnd()).filter(Boolean)
+            if (lines.length < 2 || busy) return
+            e.preventDefault()
+            pasteLines(lines)
+          }}
           spellCheck={false}
           autoComplete="off"
           aria-label={`${device} command line`}

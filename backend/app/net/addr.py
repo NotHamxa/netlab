@@ -9,8 +9,8 @@ from ipaddress import IPv4Address, IPv4Network
 BROADCAST_MAC = "FFFF.FFFF.FFFF"
 
 # --- interface names ------------------------------------------------------------
-IFACE_TYPES = [("GigabitEthernet", "Gi"), ("FastEthernet", "Fa"), ("Vlan", "Vlan")]
-_IFACE_RE = re.compile(r"^\s*([A-Za-z]+)\s*(\d+(?:/\d+)*(?:\.\d+)?)\s*$")
+IFACE_TYPES = [("GigabitEthernet", "Gi"), ("FastEthernet", "Fa")]
+_IFACE_RE = re.compile(r"^\s*([A-Za-z]+)\s*(\d+(?:/\d+)*)\s*$")
 
 
 def normalize_iface(text: str) -> str | None:
@@ -34,10 +34,6 @@ def short_iface(name: str) -> str:
 
 def parent_iface(name: str) -> str:
     return name.split(".", 1)[0]
-
-
-def subif_number(name: str) -> int | None:
-    return int(name.split(".", 1)[1]) if "." in name else None
 
 
 # --- IPv4 -----------------------------------------------------------------------

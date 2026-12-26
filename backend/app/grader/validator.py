@@ -92,18 +92,15 @@ def validate(topo: Topology, assignment: Assignment | None = None) -> list[Issue
         elif dev.type == "router":
             cfg = dev.router
             for ifname, iface in cfg.interfaces.items():
-                phys = ifname.split(".")[0]
+                phys = ifname
                 label = f"{name} {short_iface(ifname)}"
                 if iface.ip:
                     owners.setdefault(iface.ip, []).append(label)
-                    if not iface.shutdown and "." not in ifname and (name, phys) not in used:
+                    if not iface.shutdown and (name, phys) not in used:
                         warn("no-cable", f"{label} has an IP address but no cable", path)
                     if iface.shutdown:
                         warn("shutdown", f"{label} has an IP address but is shut down (use 'no shutdown')", path)
-                    if "." in ifname and iface.vlan is None:
-                        warn("no-encapsulation", f"{label} needs 'encapsulation dot1Q <vlan>'", path)
-                elif (name, phys) in used and "." not in ifname and not any(
-                        k.startswith(phys + ".") for k in cfg.interfaces):
+                elif (name, phys) in used:
                     if not iface.shutdown:
                         warn("no-ip", f"{label} is cabled but has no IP address", path)
                 for direction, acl in (("in", iface.acl_in), ("out", iface.acl_out)):
@@ -114,11 +111,6 @@ def validate(topo: Topology, assignment: Assignment | None = None) -> list[Issue
                 nh = parse_ip(r.next_hop)
                 if nh is not None and not any(n is not None and nh in n for n in up_nets):
                     warn("route-nexthop", f"{name}: next hop {r.next_hop} of route {r.network} is not on a connected, enabled subnet", path)
-        elif dev.type == "switch":
-            for port, sp in dev.switch.ports.items():
-                peer = topo.peer(name, port)
-                if peer and sp.mode == "trunk" and topo.devices.get(peer.device) and topo.devices[peer.device].type in ("pc", "server"):
-                    warn("trunk-to-host", f"{name} {short_iface(port)} is a trunk but a PC is plugged in (use access mode)", path)
     for ip, who in owners.items():
         if len(who) > 1:
             warn("duplicate-ip", f"{ip} is used by {', '.join(who)}", f"devices.{who[0].split()[0]}")

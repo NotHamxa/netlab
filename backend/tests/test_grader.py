@@ -49,15 +49,6 @@ end""")
     assert checks["ssh-admin"]["passed"]
 
 
-def test_missing_trunk_breaks_inter_vlan_routing():
-    topo = solved("lab4-vlans")
-    type_commands(topo, "S1", "en\nconf t\nint g0/1\nswitchport mode access\nend")
-    checks = by_id(grade(labs["lab4-vlans"], topo.dump(), "simulate"))
-    assert checks["same-vlan"]["passed"]
-    assert not checks["inter-vlan"]["passed"]
-    assert not checks["trunk"]["passed"]
-
-
 def test_static_route_missing_on_middle_router():
     topo = solved("lab2-static-routing")
     type_commands(topo, "R2", "en\nconf t\nno ip route 192.168.3.0 255.255.255.0 10.0.23.2\nend")

@@ -1,6 +1,6 @@
-id: lab5-dhcp
-order: 5
-title: "Lab 5: Hand out addresses with DHCP"
+id: lab4-dhcp
+order: 4
+title: "Lab 4: Hand out addresses with DHCP"
 summary: Turn the router into a DHCP server for two LANs so nobody has to type IP addresses into PCs.
 difficulty: medium
 description: |
@@ -25,7 +25,7 @@ requirements:
   devices: { PC1: pc, PC2: pc, PC3: pc, S1: switch, S2: switch, R1: router }
   maxDevices: 8
 starterTopology: |
-  name: lab5
+  name: lab4
   devices:
     PC1: { type: pc, position: { x: 0, y: 0 } }
     PC2: { type: pc, position: { x: 0, y: 240 } }

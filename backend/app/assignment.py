@@ -38,7 +38,6 @@ class RouteCheck(CheckBase):
     device: str
     destination: str  # "default" or CIDR
     via: str | None = None  # device name, Device:Port or IP
-    protocol: Literal["static", "ospf"] | None = None  # how the route must be learned
 
 
 class InterfaceCheck(CheckBase):
@@ -59,14 +58,6 @@ class PathCheck(CheckBase):
     through: list[str]
 
 
-class VlanCheck(CheckBase):
-    type: Literal["vlan"]
-    device: str
-    port: str
-    vlan: int | None = None  # access VLAN expected
-    mode: Literal["access", "trunk"] | None = None
-
-
 class AclCheck(CheckBase):
     """An ACL is applied. Leave port/direction out to accept any interface, and let traffic checks judge the policy."""
 
@@ -77,7 +68,7 @@ class AclCheck(CheckBase):
     kind: Literal["standard", "extended"] | None = None
 
 
-Check = Annotated[Union[PingCheck, TcpCheck, RouteCheck, InterfaceCheck, PathCheck, VlanCheck, AclCheck],
+Check = Annotated[Union[PingCheck, TcpCheck, RouteCheck, InterfaceCheck, PathCheck, AclCheck],
                   Field(discriminator="type")]
 
 
@@ -109,3 +100,22 @@ class Assignment(CamelModel):
 def load_assignments(folder: Path) -> dict[str, Assignment]:
     found = [Assignment.from_file(p) for p in sorted(folder.glob("*.yaml"))]
     return {a.id: a for a in sorted(found, key=lambda a: (a.order, a.id))}
+
+
+def load_cheat_sheet(folder: Path, lab_id: str) -> dict | None:
+    """The lab's reference solution, in the order a student does it: cables, device commands, then PC settings."""
+    path = folder / "solutions" / f"{lab_id}.yaml"
+    if not path.exists():
+        return None
+    sol = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    notes = sol.get("notes") or {}
+    hosts = [{"device": d, "address": ip, "mask": mask, "gateway": gw, "dhcp": False}
+             for d, (ip, mask, gw) in (sol.get("hosts") or {}).items()]
+    hosts += [{"device": d, "address": "", "mask": "", "gateway": "", "dhcp": True} for d in sol.get("dhcp") or []]
+    return {
+        "cables": [{"a": a, "aPort": ap, "b": b, "bPort": bp} for a, ap, b, bp in sol.get("links") or []],
+        "devices": [{"device": d, "note": notes.get(d, ""), "commands": [line.strip() for line in script.strip().splitlines() if line.strip()]}
+                    for d, script in (sol.get("cli") or {}).items()],
+        "hosts": hosts,
+    }
+

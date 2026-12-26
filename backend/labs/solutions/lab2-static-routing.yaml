@@ -1,41 +1,46 @@
+# Reference solution, also shown to students as the lab's cheat sheet. The tests type these commands and require full marks.
 hosts:
   PC1: [192.168.1.10, 255.255.255.0, 192.168.1.1]
   PC3: [192.168.3.10, 255.255.255.0, 192.168.3.1]
+notes:
+  R1: Address both interfaces, then add one static route to PC3's network through R2.
+  R2: R2 sits in the middle, so it needs a route to each PC network, one through R1 and one through R3.
+  R3: A default route through R2 covers every network R3 is not connected to.
 cli:
   R1: |
-    en
-    conf t
-    int g0/0
-    ip add 192.168.1.1 255.255.255.0
-    no sh
-    int g0/1
-    ip add 10.0.12.1 255.255.255.252
-    no sh
+    enable
+    configure terminal
+    interface GigabitEthernet0/0
+    ip address 192.168.1.1 255.255.255.0
+    no shutdown
+    interface GigabitEthernet0/1
+    ip address 10.0.12.1 255.255.255.252
+    no shutdown
     exit
     ip route 192.168.3.0 255.255.255.0 10.0.12.2
     end
   R2: |
-    en
-    conf t
-    int g0/0
-    ip add 10.0.12.2 255.255.255.252
-    no sh
-    int g0/1
-    ip add 10.0.23.1 255.255.255.252
-    no sh
+    enable
+    configure terminal
+    interface GigabitEthernet0/0
+    ip address 10.0.12.2 255.255.255.252
+    no shutdown
+    interface GigabitEthernet0/1
+    ip address 10.0.23.1 255.255.255.252
+    no shutdown
     exit
     ip route 192.168.1.0 255.255.255.0 10.0.12.1
     ip route 192.168.3.0 255.255.255.0 10.0.23.2
     end
   R3: |
-    en
-    conf t
-    int g0/0
-    ip add 10.0.23.2 255.255.255.252
-    no sh
-    int g0/1
-    ip add 192.168.3.1 255.255.255.0
-    no sh
+    enable
+    configure terminal
+    interface GigabitEthernet0/0
+    ip address 10.0.23.2 255.255.255.252
+    no shutdown
+    interface GigabitEthernet0/1
+    ip address 192.168.3.1 255.255.255.0
+    no shutdown
     exit
     ip route 0.0.0.0 0.0.0.0 10.0.23.1
     end

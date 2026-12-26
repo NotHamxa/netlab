@@ -1,9 +1,12 @@
+# Reference solution, also shown to students as the lab's cheat sheet. The tests type these commands and require full marks.
+notes:
+  FW: Deny SSH from the office LAN to the server, permit everything else, and apply the list inbound on the office interface. Applying it outbound on Gi0/2 works too.
 cli:
   FW: |
     enable
     configure terminal
     access-list 110 deny tcp 10.0.1.0 0.0.0.255 host 10.0.3.10 eq 22
     access-list 110 permit ip any any
-    interface g0/0
+    interface GigabitEthernet0/0
     ip access-group 110 in
     end

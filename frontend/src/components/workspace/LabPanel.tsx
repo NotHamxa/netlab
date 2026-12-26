@@ -2,6 +2,7 @@ import { CircleAlertIcon, ClipboardCheckIcon, Loader2Icon, RotateCcwIcon, SendHo
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Markdown, StatusBadge, formatDate } from '@/components/common'
+import { CheatSheetView } from '@/components/workspace/CheatSheet'
 import { ChecksList } from '@/components/workspace/ChecksList'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -9,7 +10,9 @@ import { api } from '@/lib/api'
 import type { CheckResult, Issue, Lab, Report, SubmissionSummary } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-/** The lab window: instructions, results, and the two grading buttons. */
+const TABS = { instructions: 'Instructions', results: 'Results', cheat: 'Cheat sheet' } as const
+
+/** The lab window: instructions, results, the cheat sheet, and the two grading buttons. */
 export function LabPanel({ lab, issues, report, running, submissions, onCheck, onSubmit, onReset, onClose, onShowPath }: {
   lab: Lab
   issues: Issue[]
@@ -22,7 +25,7 @@ export function LabPanel({ lab, issues, report, running, submissions, onCheck, o
   onClose: () => void
   onShowPath: (r: CheckResult) => void
 }) {
-  const [tab, setTab] = useState<'instructions' | 'results'>('instructions')
+  const [tab, setTab] = useState<keyof typeof TABS>('instructions')
   const latest = submissions[0]
   useEffect(() => {
     if (report) setTab('results')
@@ -43,21 +46,23 @@ export function LabPanel({ lab, issues, report, running, submissions, onCheck, o
         </Button>
       </div>
       <div className="mt-2 flex gap-4 border-b px-4 text-sm" role="tablist">
-        {(['instructions', 'results'] as const).map((t) => (
+        {(Object.keys(TABS) as (keyof typeof TABS)[]).map((t) => (
           <button
             key={t}
             role="tab"
             aria-selected={tab === t}
             onClick={() => setTab(t)}
-            className={cn('-mb-px border-b-2 pb-1.5 font-medium capitalize', tab === t ? 'border-sky-600 text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900')}
+            className={cn('-mb-px border-b-2 pb-1.5 font-medium', tab === t ? 'border-sky-600 text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900')}
           >
-            {t}
+            {TABS[t]}
           </button>
         ))}
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        {tab === 'instructions' ? (
+        {tab === 'cheat' ? (
+          <CheatSheetView sheet={lab.cheatSheet} />
+        ) : tab === 'instructions' ? (
           <>
             <Markdown>{lab.description}</Markdown>
             <button onClick={onReset} className="mt-5 flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900">

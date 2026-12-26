@@ -13,13 +13,11 @@ function describe(check: CheckDef): string {
     case 'tcp':
       return `tcp ${check.from} -> ${check.to}:${check.port}${must}`
     case 'route':
-      return `${check.protocol ? `${check.protocol} ` : ''}route on ${check.device} to ${check.destination}${check.via ? ` via ${check.via}` : ''}`
+      return `route on ${check.device} to ${check.destination}${check.via ? ` via ${check.via}` : ''}`
     case 'interface':
       return `${check.device} ${check.port}${check.ip ? ` = ${check.ip}` : check.subnet ? ` in ${check.subnet}` : ''}`
     case 'path':
       return `path ${check.from} -> ${check.to} via ${check.through?.join(', ')}`
-    case 'vlan':
-      return `${check.device} ${check.port}${check.mode ? ` ${check.mode}` : ''}${check.vlan ? ` VLAN ${check.vlan}` : ''}`
     case 'acl':
       return [check.kind, 'ACL', check.direction, 'on', check.device, check.port].filter(Boolean).join(' ')
   }

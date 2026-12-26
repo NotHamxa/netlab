@@ -1,13 +1,17 @@
+# Reference solution, also shown to students as the lab's cheat sheet. The tests type these commands and require full marks.
 dhcp: [PC1, PC2, PC3]
+notes:
+  R1: Keep .1 to .10 free in each LAN, then make one pool per LAN with its network and default gateway.
 cli:
   R1: |
     enable
-    conf t
+    configure terminal
     ip dhcp excluded-address 192.168.10.1 192.168.10.10
     ip dhcp excluded-address 192.168.20.1 192.168.20.10
     ip dhcp pool STAFF
     network 192.168.10.0 255.255.255.0
     default-router 192.168.10.1
+    exit
     ip dhcp pool GUESTS
     network 192.168.20.0 255.255.255.0
     default-router 192.168.20.1

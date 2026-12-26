@@ -1,9 +1,9 @@
-"""Layered packet engine (L1 links, L2 Ethernet/ARP/switching/VLANs, L3 routing/ICMP/ACLs, L4 TCP).
+"""Layered packet engine (L1 links, L2 Ethernet/ARP/switching, L3 routing/ICMP/ACLs, L4 TCP).
 
 Behaves like Packet Tracer / real IOS where it matters for teaching:
   * router interfaces must be 'no shutdown' and cabled to an enabled port for the link to come up
   * hosts queue a packet while they ARP; routers drop it (so the first ping through a router times out)
-  * switches learn MAC addresses per VLAN, flood unknown/broadcast frames, tag frames on trunks
+  * switches learn MAC addresses, forward to the known port and flood unknown/broadcast frames
   * ACLs are first-match with an implicit deny, applied in/out per interface, with hit counters
   * every frame on a cable is recorded as an event (Simulation mode, diagnosis, grading)
 """
@@ -13,15 +13,15 @@ from __future__ import annotations
 import heapq
 import itertools
 from collections import defaultdict
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from ipaddress import IPv4Address, IPv4Network
 
 from functools import cached_property
 
 from app.net import acl as acllib
-from app.net import dhcp, ospf
-from app.net.addr import BROADCAST_MAC, make_mac, network_of, parent_iface, parse_ip, short_iface
-from app.net.l2 import l2_domains, vlan_allowed
+from app.net import dhcp
+from app.net.addr import BROADCAST_MAC, make_mac, network_of, parse_ip, short_iface
+from app.net.l2 import l2_domains
 from app.net.model import HostIp, Topology
 
 HOST_TTL = 128
@@ -58,7 +58,6 @@ class ArpPacket:
 class Frame:
     src_mac: str
     dst_mac: str
-    vlan: int | None
     payload: IpPacket | ArpPacket
 
     @property
@@ -78,7 +77,6 @@ class L3If:
     network: IPv4Network
     mac: str
     port: str
-    vlan: int | None
     acl_in: str | None = None
     acl_out: str | None = None
 
@@ -120,7 +118,7 @@ class ProbeResult:
 
 def describe(frame: Frame) -> tuple[str, dict]:
     p = frame.payload
-    l2 = {"src": frame.src_mac, "dst": frame.dst_mac, "vlan": frame.vlan,
+    l2 = {"src": frame.src_mac, "dst": frame.dst_mac,
           "type": "ARP (0x0806)" if isinstance(p, ArpPacket) else "IPv4 (0x0800)"}
     if isinstance(p, ArpPacket):
         summary = (f"ARP request: who has {p.target_ip}? tell {p.sender_ip}" if p.op == "request"
@@ -158,7 +156,7 @@ class Network:
 
         # state that survives config changes within a session (like a running Packet Tracer file)
         self.arp: dict[str, dict[IPv4Address, tuple[str, str]]] = defaultdict(dict)
-        self.mac_table: dict[str, dict[tuple[int, str], str]] = defaultdict(dict)
+        self.mac_table: dict[str, dict[str, str]] = defaultdict(dict)
         self.acl_hits: dict[tuple[str, str, int, str], int] = defaultdict(int)
         if prev is not None:
             for d in self.devices:
@@ -186,10 +184,6 @@ class Network:
         """(device, interface) -> broadcast domain id."""
         return l2_domains(self)
 
-    @cached_property
-    def ospf_routes(self) -> dict[str, list[dict]]:
-        return ospf.compute(self)
-
     def host_ip(self, device: str) -> HostIp:
         """The IP settings a PC/server is really using: static ones, or its DHCP lease."""
         cfg = self.devices[device].host.ip
@@ -203,19 +197,13 @@ class Network:
             net = network_of(ip.address, ip.mask)
             if net is not None:
                 port = dev.ports[0]
-                out.append(L3If(name, port, IPv4Address(ip.address), net, make_mac(name, port), port, None))
+                out.append(L3If(name, port, IPv4Address(ip.address), net, make_mac(name, port), port))
         elif dev.type == "router":
             for ifname, cfg in dev.router.interfaces.items():
                 net = network_of(cfg.ip, cfg.mask)
-                if net is None:
+                if net is None or ifname not in dev.ports:
                     continue
-                phys = parent_iface(ifname)
-                if phys not in dev.ports:
-                    continue
-                if "." in ifname and cfg.vlan is None:
-                    continue
-                out.append(L3If(name, ifname, IPv4Address(cfg.ip), net, make_mac(name, phys), phys, cfg.vlan,
-                                cfg.acl_in, cfg.acl_out))
+                out.append(L3If(name, ifname, IPv4Address(cfg.ip), net, make_mac(name, ifname), ifname, cfg.acl_in, cfg.acl_out))
         return out
 
     def admin_up(self, device: str, port: str) -> bool:
@@ -235,12 +223,7 @@ class Network:
         return peer is not None and self.admin_up(device, port) and self.admin_up(*peer)
 
     def l3_up(self, i: L3If) -> bool:
-        if not self.link_up(i.device, i.port):
-            return False
-        if "." in i.name:
-            sub = self.devices[i.device].router.interfaces.get(i.name)
-            return sub is not None and not sub.shutdown
-        return True
+        return self.link_up(i.device, i.port)
 
     def owns_ip(self, device: str, ip: IPv4Address) -> L3If | None:
         return next((i for i in self.l3[device] if i.ip == ip), None)
@@ -256,15 +239,7 @@ class Network:
 
     # --- routing --------------------------------------------------------------------
     def routing_table(self, device: str) -> list[dict]:
-        """Router RIB entries: code C/L/S/O, network, next hop, interface (only usable routes)."""
-        rows = self.local_routes(device)
-        if self.devices[device].type == "router":
-            known = {r["net"] for r in rows if r["code"] != "L"}  # connected and static beat OSPF (distance 110)
-            rows += [r for r in self.ospf_routes.get(device, []) if r["net"] not in known]
-        return rows
-
-    def local_routes(self, device: str) -> list[dict]:
-        """Connected, local and static routes (everything OSPF does not need to know about)."""
+        """Router RIB entries: code C/L/S, network, next hop, interface (only usable routes)."""
         rows: list[dict] = []
         up = [i for i in self.l3[device] if self.l3_up(i)]
         for i in up:
@@ -322,8 +297,6 @@ class Network:
         row = best[1]
         if row["code"] == "C":
             return row["l3"], dst, f"directly connected on {short_iface(row['iface'])}"
-        if row["code"].startswith("O"):
-            return row["l3"], row["via"], f"OSPF route {row['net']} via {row['via']}"
         return row["l3"], row["via"] if row["via"] in row["l3"].network else self._resolve_nh(device, row["via"]), \
             f"static route {row['net']} via {row['via']}"
 
@@ -386,61 +359,36 @@ class Network:
             ev.result = f"frame is for {frame.dst_mac}, not {device}: ignored"
             return
         if kind == "router":
-            l3 = next((i for i in self.l3[device] if i.port == port and i.vlan == frame.vlan), None)
+            l3 = next((i for i in self.l3[device] if i.port == port), None)
             if l3 is None:
-                why = (f"no sub-interface with 'encapsulation dot1Q {frame.vlan}' on {short_iface(port)}"
-                       if frame.vlan is not None else f"{short_iface(port)} has no IP address")
-                return self._drop(frame.flow, device, why, ev)
+                return self._drop(frame.flow, device, f"{short_iface(port)} has no IP address", ev)
         else:
-            if frame.vlan is not None:
-                return self._drop(frame.flow, device, "a PC cannot read 802.1Q tagged frames (is the switch port a trunk?)", ev)
             l3 = self.l3[device][0] if self.l3[device] else None
             if l3 is None:
                 return self._drop(frame.flow, device, "no IP address configured", ev)
         self._l3_input(t, device, l3, frame, ev)
 
     def _rx_switch(self, t: int, sw: str, port: str, frame: Frame, ev: Event) -> None:
-        cfg = self.devices[sw].switch
-        pc = cfg.ports[port]
-        if pc.mode == "access":
-            if frame.vlan is not None:
-                return self._drop(frame.flow, sw, f"tagged frame (VLAN {frame.vlan}) arrived on access port {short_iface(port)}", ev)
-            vlan = pc.access_vlan
-        else:
-            vlan = frame.vlan if frame.vlan is not None else pc.native_vlan
-            if not vlan_allowed(pc.allowed_vlans, vlan):
-                return self._drop(frame.flow, sw, f"VLAN {vlan} is not allowed on trunk {short_iface(port)}", ev)
-        if vlan not in cfg.vlans:
-            return self._drop(frame.flow, sw, f"VLAN {vlan} does not exist on {sw} (create it with 'vlan {vlan}')", ev)
-
+        """A learning switch: remember which port each source MAC is on, then forward or flood."""
         table = self.mac_table[sw]
-        learned = table.get((vlan, frame.src_mac)) != port
-        table[(vlan, frame.src_mac)] = port
-        note = f"learned {frame.src_mac} on {short_iface(port)} (VLAN {vlan}); " if learned else ""
+        learned = table.get(frame.src_mac) != port
+        table[frame.src_mac] = port
+        note = f"learned {frame.src_mac} on {short_iface(port)}; " if learned else ""
 
-        def carries(p: str) -> bool:
-            sp = cfg.ports[p]
-            return sp.access_vlan == vlan if sp.mode == "access" else vlan_allowed(sp.allowed_vlans, vlan)
-
-        def send(p: str) -> None:
-            sp = cfg.ports[p]
-            tag = None if sp.mode == "access" or vlan == sp.native_vlan else vlan
-            self._tx(t, sw, p, replace(frame, vlan=tag), frame.flow)
-
-        out = table.get((vlan, frame.dst_mac)) if frame.dst_mac != BROADCAST_MAC else None
-        if out is not None and out in cfg.ports:
+        out = table.get(frame.dst_mac) if frame.dst_mac != BROADCAST_MAC else None
+        if out is not None:
             if out == port:
                 ev.result = note + "destination is on the same port: filtered"
                 return
             ev.result = note + f"MAC table lookup: {frame.dst_mac} is on {short_iface(out)}, forwarded"
-            send(out)
+            self._tx(t, sw, out, frame, frame.flow)
             return
-        targets = [p for p in self.devices[sw].ports if p != port and carries(p) and (sw, p) in self.peers]
+        targets = [p for p in self.devices[sw].ports if p != port and (sw, p) in self.peers]
         why = "broadcast" if frame.dst_mac == BROADCAST_MAC else "unknown destination"
-        shown = ", ".join(short_iface(p) for p in targets) or "nowhere (no other port in this VLAN)"
+        shown = ", ".join(short_iface(p) for p in targets) or "nowhere (no other port is connected)"
         ev.result = note + f"{why}: flooded to {shown}"
         for p in targets:
-            send(p)
+            self._tx(t, sw, p, frame, frame.flow)
 
     # --- L3 ---------------------------------------------------------------------------
     def _arp_learn(self, device: str, ip: IPv4Address, mac: str, l3: L3If) -> None:
@@ -456,11 +404,11 @@ class Network:
             if p.op == "request":
                 ev.result = f"ARP request is for {device}: learned {p.sender_ip}, replying"
                 reply = ArpPacket("reply", l3.ip, l3.mac, p.sender_ip, p.sender_mac, p.flow)
-                self._tx(t, device, l3.port, Frame(l3.mac, p.sender_mac, l3.vlan, reply), p.flow)
+                self._tx(t, device, l3.port, Frame(l3.mac, p.sender_mac, reply), p.flow)
             else:
                 ev.result = f"ARP reply: {p.sender_ip} is at {p.sender_mac} (added to ARP table)"
                 for out_if, pkt in self.pending.pop((device, p.sender_ip), []):
-                    self._tx(t, device, out_if.port, Frame(out_if.mac, p.sender_mac, out_if.vlan, pkt), pkt.flow)
+                    self._tx(t, device, out_if.port, Frame(out_if.mac, p.sender_mac, pkt), pkt.flow)
             return
 
         is_router = self.devices[device].type == "router"
@@ -514,7 +462,7 @@ class Network:
             ev.result = (ev.result + "; " if ev.result else "") + f"routed ({how}) out {short_iface(out_if.name)}"
         entry = self.arp[device].get(nh)
         if entry is not None:
-            return self._tx(t, device, out_if.port, Frame(out_if.mac, entry[0], out_if.vlan, pkt), pkt.flow)
+            return self._tx(t, device, out_if.port, Frame(out_if.mac, entry[0], pkt), pkt.flow)
         request = ArpPacket("request", out_if.ip, out_if.mac, nh, "0000.0000.0000", pkt.flow)
         if self.devices[device].type == "router":
             self.drops.setdefault(pkt.flow, f"{device}: no ARP entry for {nh} yet; the router sent an ARP request and dropped "
@@ -523,7 +471,7 @@ class Network:
                 ev.result += f"; no ARP entry for {nh}: ARP request sent, packet dropped"
         else:
             self.pending[(device, nh)].append((out_if, pkt))
-        self._tx(t, device, out_if.port, Frame(out_if.mac, BROADCAST_MAC, out_if.vlan, request), pkt.flow)
+        self._tx(t, device, out_if.port, Frame(out_if.mac, BROADCAST_MAC, request), pkt.flow)
 
     def _icmp_error(self, t: int, device: str, l3: L3If, pkt: IpPacket, kind: str, code: str | None) -> None:
         if pkt.proto == "icmp" and pkt.icmp_type not in ("echo-request", "echo-reply"):

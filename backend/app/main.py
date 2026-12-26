@@ -13,11 +13,12 @@ from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 from sqlmodel import Session, select
 
-from app.assignment import Assignment, load_assignments
+from app.assignment import Assignment, load_assignments, load_cheat_sheet
 from app.db import Submission, engine, get_session, init_db, utcnow
 from app.grader.checks import forward_path
 from app.grader.engine import grade
@@ -148,7 +149,8 @@ def list_labs():
 @app.get("/api/labs/{lab_id}")
 def lab_detail(lab_id: str):
     lab = get_lab(lab_id)
-    return {**lab.model_dump(by_alias=True, mode="json"), "points": lab.max_score}
+    return {**lab.model_dump(by_alias=True, mode="json"), "points": lab.max_score,
+            "cheatSheet": load_cheat_sheet(LABS_DIR, lab_id)}
 
 
 @app.post("/api/validate")
@@ -285,3 +287,19 @@ def get_submission(submission_id: int, db: Session = Depends(get_session)):
     if sub is None:
         raise HTTPException(404, "submission not found")
     return sub.to_api(live_logs=live_logs.get(submission_id))
+
+
+# -- the built frontend (production: one service serves both the app and the API) ----------
+STATIC_DIR = Path(os.environ.get("NETLAB_STATIC", Path(__file__).resolve().parents[2] / "frontend" / "dist")).resolve()
+
+if (STATIC_DIR / "index.html").is_file():
+    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def frontend(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404, "not found")
+        file = (STATIC_DIR / path).resolve()
+        if path and file.is_file() and file.is_relative_to(STATIC_DIR):
+            return FileResponse(file)
+        return FileResponse(STATIC_DIR / "index.html")  # client-side routes like /labs/lab1-first-network
